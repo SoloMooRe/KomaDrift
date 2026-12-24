@@ -157,9 +157,10 @@ fun WebLoginScreen(
 
         val js = """
             (function() {
-                var result = { token: '', user: '', domLoggedIn: false, url: location.href };
+                var result = { token: '', user: '', domLoggedIn: false, url: location.href, docCookies: '' };
                 try {
-                    var keys = ['auth', 'token', 'access_token', 'auth_token', 'user', 'persist:auth', 'persist:user'];
+                    result.docCookies = document.cookie || '';
+                    var keys = ['auth', 'auth:token', 'auth:user', 'token', 'access_token', 'auth_token', 'user', 'persist:auth', 'persist:user'];
                     for (var i = 0; i < keys.length; i++) {
                         var v = localStorage.getItem(keys[i]);
                         if (!v) continue;
@@ -171,7 +172,7 @@ fun WebLoginScreen(
                             if (p && p.auth && p.auth.username) result.user = String(p.auth.username);
                             else if (p && p.user && p.user.username) result.user = String(p.user.username);
                             else if (p && p.username) result.user = String(p.username);
-                        } else if (v.length > 25 && (keys[i].indexOf('token') >= 0)) {
+                        } else if (v.length > 20 && (keys[i].indexOf('token') >= 0)) {
                             result.token = v.replace(/^"|"$/g, '');
                         }
                     }
@@ -203,6 +204,7 @@ fun WebLoginScreen(
                     var username = ""
                     var domLoggedIn = false
                     var currentUrl = wv.url.orEmpty()
+                    var docCookies = ""
 
                     if (decoded.startsWith("{")) {
                         val obj = JsonParser.parseString(decoded).asJsonObject
@@ -210,23 +212,72 @@ fun WebLoginScreen(
                         username = obj.get("user")?.asString.orEmpty()
                         domLoggedIn = obj.get("domLoggedIn")?.asBoolean == true
                         currentUrl = obj.get("url")?.asString.orEmpty().ifBlank { currentUrl }
+                        docCookies = obj.get("docCookies")?.asString.orEmpty()
                     }
 
                     val cm = CookieManager.getInstance()
-                    val domains = source?.cookieDomains() ?: listOfNotNull(sourceInfo?.baseUrl)
-                    val allCookies = domains.mapNotNull { cm.getCookie(it) }.joinToString("; ")
-                    val cookieMap = allCookies.split(";")
-                        .mapNotNull { part ->
-                            val idx = part.indexOf('=')
-                            if (idx > 0) part.substring(0, idx).trim() to part.substring(idx + 1).trim() else null
+                    val domains = buildList {
+                        addAll(source?.cookieDomains() ?: listOfNotNull(sourceInfo?.baseUrl))
+                        if (currentUrl.startsWith("http://") || currentUrl.startsWith("https://")) {
+                            add(currentUrl)
                         }
-                        .toMap()
+                    }.distinct()
+                    val allCookies = buildList {
+                        domains.forEach { d -> cm.getCookie(d)?.takeIf { it.isNotBlank() }?.let { add(it) } }
+                        if (docCookies.isNotBlank()) add(docCookies)
+                    }.joinToString("; ")
 
-                    // Extract ReManga token directly from cookie if present
-                    if (sourceId == "remanga" && token.isBlank()) {
-                        token = cookieMap.entries.firstOrNull { (k, v) ->
-                            (k.equals("token", ignoreCase = true) || k.equals("access_token", ignoreCase = true)) && v.length > 20
-                        }?.value.orEmpty()
+                    fun safeDecode(s: String): String = runCatching { Uri.decode(s) }.getOrDefault(s)
+
+                    val cookieMap = linkedMapOf<String, String>()
+                    allCookies.split(";").forEach { part ->
+                        val idx = part.indexOf('=')
+                        if (idx > 0) {
+                            val rawKey = part.substring(0, idx).trim()
+                            val rawVal = part.substring(idx + 1).trim()
+                            if (rawKey.isNotEmpty() && rawVal.isNotEmpty()) {
+                                cookieMap[rawKey] = rawVal
+                                val decKey = safeDecode(rawKey).trim()
+                                if (decKey.isNotEmpty()) cookieMap[decKey] = rawVal
+                            }
+                        }
+                    }
+                    val normalizedCookieMap = cookieMap.entries.associate { (k, v) -> k.lowercase() to v }
+
+                    // Extract ReManga auth:token / auth:server-token and auth:user / auth:server-user cookies
+                    if (sourceId == "remanga") {
+                        val remangaTokenKeys = listOf("auth:token", "auth:server-token", "token", "access_token")
+                        if (token.isBlank()) {
+                            for (tk in remangaTokenKeys) {
+                                val rawVal = normalizedCookieMap[tk]
+                                if (!rawVal.isNullOrBlank()) {
+                                    val clean = safeDecode(rawVal).trim().trim('"')
+                                    if (clean.length > 10) {
+                                        token = clean
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        val remangaUserKeys = listOf("auth:user", "auth:server-user", "user")
+                        if (username.isBlank()) {
+                            for (uk in remangaUserKeys) {
+                                val rawVal = normalizedCookieMap[uk] ?: continue
+                                val decodedUser = safeDecode(rawVal).trim()
+                                if (decodedUser.startsWith("{")) {
+                                    runCatching {
+                                        val uObj = JsonParser.parseString(decodedUser).asJsonObject
+                                        val uName = uObj.get("username")?.takeIf { !it.isJsonNull }?.asString
+                                            ?: uObj.get("name")?.takeIf { !it.isJsonNull }?.asString
+                                            ?: uObj.get("email")?.takeIf { !it.isJsonNull }?.asString
+                                        if (!uName.isNullOrBlank()) {
+                                            username = uName
+                                        }
+                                    }
+                                }
+                                if (username.isNotBlank()) break
+                            }
+                        }
                     }
 
                     val hasRealAuthCookie = when (sourceId) {
@@ -235,10 +286,16 @@ fun WebLoginScreen(
                                 k.contains("remember_web", ignoreCase = true) || k.equals("token", ignoreCase = true)
                             }
                         "remanga" ->
-                            token.length > 20 || cookieMap.keys.any { k ->
-                                k.equals("token", ignoreCase = true) ||
-                                    k.equals("access_token", ignoreCase = true) ||
-                                    k.equals("user", ignoreCase = true)
+                            token.length > 10 || normalizedCookieMap.any { (k, v) ->
+                                v.isNotBlank() && (
+                                    k == "auth:token" ||
+                                        k == "auth:server-token" ||
+                                        k == "auth:user" ||
+                                        k == "auth:server-user" ||
+                                        k == "token" ||
+                                        k == "access_token" ||
+                                        k == "user"
+                                    )
                             }
                         "readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib" ->
                             domLoggedIn || cookieMap.keys.any { k ->
@@ -269,7 +326,7 @@ fun WebLoginScreen(
                         }
                     }
 
-                    val verified = hasRealAuthCookie || token.length > 20 || domLoggedIn
+                    val verified = hasRealAuthCookie || token.length > 15 || domLoggedIn
 
                     if (!verified) {
                         errorBanner = "Вход не обнаружен. Сначала войдите в аккаунт на сайте, затем нажмите «Готово»."

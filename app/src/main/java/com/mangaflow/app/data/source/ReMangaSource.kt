@@ -47,7 +47,8 @@ class ReMangaSource(
 
     override fun cookieDomains(): List<String> = listOf(
         "https://remanga.org",
-        "https://api.remanga.org"
+        "https://api.remanga.org",
+        "https://xn--80aaig9ahr.xn--c1avg"
     )
 
     override suspend fun directLogin(username: String, password: String): Result<Pair<String, String>> =
