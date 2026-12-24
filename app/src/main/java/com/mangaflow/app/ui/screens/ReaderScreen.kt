@@ -88,6 +88,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.mangaflow.app.data.model.ChapterContent
@@ -139,8 +141,8 @@ fun ReaderScreen(
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Bottom menu opens on tap and automatically hides on scroll! Top bar stays visible cleanly below status bar.
-    var showBottomMenu by remember { mutableStateOf(true) }
+    // Both top bar, bottom bar, and system bars hide smoothly on scroll and toggle on tap!
+    var showReaderUi by remember { mutableStateOf(true) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
@@ -153,8 +155,8 @@ fun ReaderScreen(
         progressList.filter { it.isRead }.map { it.chapterId }.toSet()
     }
 
-    // Apply reader-only brightness & status bar icon theme; restore system brightness cleanly on exit!
-    DisposableEffect(readerBrightness, readerDarkTheme, activity, view) {
+    // Apply reader-only brightness, status bar theme, AND true full-screen system bar hide/show!
+    DisposableEffect(readerBrightness, readerDarkTheme, showReaderUi, activity, view) {
         val window = activity?.window
         if (window != null) {
             val lp = window.attributes
@@ -166,8 +168,15 @@ fun ReaderScreen(
             window.attributes = lp
 
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !readerDarkTheme
-            controller.isAppearanceLightNavigationBars = !readerDarkTheme
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showReaderUi) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = !readerDarkTheme
+                controller.isAppearanceLightNavigationBars = !readerDarkTheme
+            } else {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
         onDispose {}
     }
@@ -181,6 +190,7 @@ fun ReaderScreen(
                 window.attributes = lp
 
                 val controller = WindowCompat.getInsetsController(window, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
                 controller.isAppearanceLightStatusBars = !appDarkTheme
                 controller.isAppearanceLightNavigationBars = !appDarkTheme
             }
@@ -287,10 +297,10 @@ fun ReaderScreen(
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
     val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
 
-    // Auto-close bottom menu immediately when user starts scrolling/swiping pages!
+    // Auto-close top bar, bottom bar, AND status bar immediately when user starts scrolling/swiping!
     LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress) {
-        if ((listState.isScrollInProgress || pagerState.isScrollInProgress) && showBottomMenu) {
-            showBottomMenu = false
+        if ((listState.isScrollInProgress || pagerState.isScrollInProgress) && showReaderUi) {
+            showReaderUi = false
         }
     }
 
@@ -324,137 +334,100 @@ fun ReaderScreen(
         }
     }
 
-    Column(
+    // FULL-SCREEN BOX: manga fills 100% of screen including status bar & cutout area!
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(readerBgColor)
     ) {
-        // PERSISTENT TOP BAR (never hides on tap, always cleanly below status bar & cutout — like screenshot 4!)
-        Surface(
-            color = barBgColor,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Spacer(Modifier.height(safeInsets.top))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
-                            tint = barContentColor
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
-                    ) {
-                        Text(
-                            text = mangaTitle,
-                            color = barContentColor,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = currentChapter?.displayTitle ?: "Загрузка...",
-                                color = barSubtleColor,
-                                fontSize = 11.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (isOfflineChapter) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudOff,
-                                    contentDescription = "Оффлайн",
-                                    tint = MintSuccess,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
+        when {
+            isLoading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(10.dp))
+                        Text("Загрузка главы...", color = barSubtleColor, fontSize = 13.sp)
                     }
                 }
-                HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
             }
-        }
 
-        // MAIN READING AREA + OVERLAY BOTTOM BAR
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            when {
-                isLoading -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(10.dp))
-                            Text("Загрузка главы...", color = barSubtleColor, fontSize = 13.sp)
-                        }
+            errorMsg != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(errorMsg!!, color = barContentColor, fontSize = 14.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onBack) { Text("Назад") }
                     }
                 }
+            }
 
-                errorMsg != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(errorMsg!!, color = barContentColor, fontSize = 14.sp)
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick = onBack) { Text("Назад") }
+            content is ChapterContent.NovelText -> {
+                val novel = content as ChapterContent.NovelText
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        top = safeInsets.top + 24.dp,
+                        bottom = 86.dp + safeInsets.bottom,
+                        start = 18.dp,
+                        end = 18.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { showReaderUi = !showReaderUi })
                         }
+                ) {
+                    item {
+                        Text(
+                            text = novel.title,
+                            fontSize = (novelFontSize + 4).sp,
+                            lineHeight = (novelFontSize + 10).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = novelTextColor,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
+                        Text(
+                            text = paragraph,
+                            fontSize = novelFontSize.sp,
+                            lineHeight = (novelFontSize * 1.55f).sp,
+                            color = novelTextColor
+                        )
+                    }
+                    item {
+                        ChapterEndFooter(
+                            nextChapter = nextChapter,
+                            subtleColor = barSubtleColor,
+                            onNext = { switchToChapter(it, markCurrentFinished = true) }
+                        )
                     }
                 }
+            }
 
-                content is ChapterContent.NovelText -> {
-                    val novel = content as ChapterContent.NovelText
+            content is ChapterContent.Pages -> {
+                val pages = (content as ChapterContent.Pages).pages
+                if (isVerticalMode) {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(
-                            top = 18.dp,
-                            bottom = 86.dp + safeInsets.bottom,
-                            start = 18.dp,
-                            end = 18.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
+                        reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(Unit) {
-                                detectTapGestures(onTap = { showBottomMenu = !showBottomMenu })
+                                detectTapGestures(onTap = { showReaderUi = !showReaderUi })
                             }
                     ) {
-                        item {
-                            Text(
-                                text = novel.title,
-                                fontSize = (novelFontSize + 4).sp,
-                                lineHeight = (novelFontSize + 10).sp,
-                                fontWeight = FontWeight.Bold,
-                                color = novelTextColor,
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                        }
-                        itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
-                            Text(
-                                text = paragraph,
-                                fontSize = novelFontSize.sp,
-                                lineHeight = (novelFontSize * 1.55f).sp,
-                                color = novelTextColor
+                        itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                            ReaderPageImage(
+                                page = page,
+                                fillHeight = false,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                         item {
@@ -465,145 +438,180 @@ fun ReaderScreen(
                             )
                         }
                     }
-                }
-
-                content is ChapterContent.Pages -> {
-                    val pages = (content as ChapterContent.Pages).pages
-                    if (isVerticalMode) {
-                        LazyColumn(
-                            state = listState,
-                            reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
-                            contentPadding = PaddingValues(bottom = safeInsets.bottom),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(Unit) {
-                                    detectTapGestures(onTap = { showBottomMenu = !showBottomMenu })
-                                }
-                        ) {
-                            itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
-                                ReaderPageImage(
-                                    page = page,
-                                    fillHeight = false,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            item {
-                                ChapterEndFooter(
-                                    nextChapter = nextChapter,
-                                    subtleColor = barSubtleColor,
-                                    onNext = { switchToChapter(it, markCurrentFinished = true) }
-                                )
-                            }
-                        }
-                    } else {
-                        HorizontalPager(
-                            state = pagerState,
-                            reverseLayout = (readerMode == ReaderMode.RTL),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = safeInsets.bottom)
-                        ) { pageIdx ->
-                            ZoomablePage(
-                                page = pages[pageIdx],
-                                onSingleTap = { showBottomMenu = !showBottomMenu }
-                            )
-                        }
+                } else {
+                    HorizontalPager(
+                        state = pagerState,
+                        reverseLayout = (readerMode == ReaderMode.RTL),
+                        modifier = Modifier.fillMaxSize()
+                    ) { pageIdx ->
+                        ZoomablePage(
+                            page = pages[pageIdx],
+                            onSingleTap = { showReaderUi = !showReaderUi }
+                        )
                     }
                 }
             }
+        }
 
-            // SLEEK AUTO-HIDING BOTTOM BAR (like screenshot 4: Chapters left, Slim Slider center, Settings right!)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showBottomMenu && totalCount > 0,
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it },
-                modifier = Modifier.align(Alignment.BottomCenter)
+        // OVERLAY TOP BAR: hides smoothly with fade + slide-up in sync with bottom bar & status bar!
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showReaderUi,
+            enter = fadeIn() + slideInVertically { -it },
+            exit = fadeOut() + slideOutVertically { -it },
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = barBgColor,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    // Compact page counter pill floating right above bottom bar
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.padding(bottom = 8.dp)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(safeInsets.top))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (isNovel) {
-                                "${((currentPageIndex + 1) * 100 / totalCount.coerceAtLeast(1))}%"
-                            } else {
-                                "${currentPageIndex + 1} / $totalCount"
-                            },
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                        )
-                    }
-
-                    Surface(
-                        color = barBgColor,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Назад",
+                                tint = barContentColor
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Text(
+                                text = mangaTitle,
+                                color = barContentColor,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .padding(horizontal = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                // LEFT: Chapters list button
-                                IconButton(
-                                    onClick = { showChaptersSheet = true },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                                        contentDescription = "Список глав",
-                                        tint = barContentColor,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-
-                                // CENTER: Sleek slim custom page slider
-                                SlimReaderSlider(
-                                    value = currentPageIndex,
-                                    maxIndex = (totalCount - 1).coerceAtLeast(0),
-                                    activeColor = MaterialTheme.colorScheme.primary,
-                                    inactiveColor = barSubtleColor.copy(alpha = 0.35f),
-                                    onValueChange = { idx ->
-                                        currentPageIndex = idx
-                                        scope.launch {
-                                            if (isVerticalMode) {
-                                                listState.scrollToItem(idx)
-                                            } else {
-                                                pagerState.scrollToPage(idx)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 10.dp)
+                                Text(
+                                    text = currentChapter?.displayTitle ?: "Загрузка...",
+                                    color = barSubtleColor,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-
-                                // RIGHT: Settings button (moved from top bar!)
-                                IconButton(
-                                    onClick = { showSettingsSheet = true },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
+                                if (isOfflineChapter) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Настройки ридера",
-                                        tint = barContentColor,
-                                        modifier = Modifier.size(21.dp)
+                                        imageVector = Icons.Rounded.CloudOff,
+                                        contentDescription = "Оффлайн",
+                                        tint = MintSuccess,
+                                        modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(safeInsets.bottom))
                         }
+                    }
+                    HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                }
+            }
+        }
+
+        // OVERLAY BOTTOM BAR: hides smoothly with fade + slide-down in sync with top bar & status bar!
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showReaderUi && totalCount > 0,
+            enter = fadeIn() + slideInVertically { it },
+            exit = fadeOut() + slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                // Compact page counter pill floating right above bottom bar
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = if (isNovel) {
+                            "${((currentPageIndex + 1) * 100 / totalCount.coerceAtLeast(1))}%"
+                        } else {
+                            "${currentPageIndex + 1} / $totalCount"
+                        },
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+
+                Surface(
+                    color = barBgColor,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // LEFT: Chapters list button
+                            IconButton(
+                                onClick = { showChaptersSheet = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                    contentDescription = "Список глав",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+
+                            // CENTER: Sleek slim custom page slider
+                            SlimReaderSlider(
+                                value = currentPageIndex,
+                                maxIndex = (totalCount - 1).coerceAtLeast(0),
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                inactiveColor = barSubtleColor.copy(alpha = 0.35f),
+                                onValueChange = { idx ->
+                                    currentPageIndex = idx
+                                    scope.launch {
+                                        if (isVerticalMode) {
+                                            listState.scrollToItem(idx)
+                                        } else {
+                                            pagerState.scrollToPage(idx)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 10.dp)
+                            )
+
+                            // RIGHT: Settings button
+                            IconButton(
+                                onClick = { showSettingsSheet = true },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = "Настройки ридера",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(safeInsets.bottom))
                     }
                 }
             }
