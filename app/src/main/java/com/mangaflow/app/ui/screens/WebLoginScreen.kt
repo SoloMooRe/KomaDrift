@@ -1,19 +1,23 @@
 package com.mangaflow.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.net.Uri
+import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,9 +65,89 @@ fun WebLoginScreen(
     val scope = rememberCoroutineScope()
 
     var progress by remember { mutableIntStateOf(0) }
+    var containerRef by remember { mutableStateOf<FrameLayout?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebViewRef by remember { mutableStateOf<WebView?>(null) }
     var verifying by remember { mutableStateOf(false) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
+
+    fun closePopupWindow() {
+        val popup = popupWebViewRef ?: return
+        popupWebViewRef = null
+        containerRef?.removeView(popup)
+        runCatching {
+            popup.stopLoading()
+            popup.destroy()
+        }
+        CookieManager.getInstance().flush()
+        webViewRef?.requestFocus()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            closePopupWindow()
+            webViewRef?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.destroy()
+                }
+            }
+            webViewRef = null
+            containerRef = null
+        }
+    }
+
+    fun configureWebViewSettings(wv: WebView) {
+        wv.setBackgroundColor(AndroidColor.WHITE)
+        wv.isFocusable = true
+        wv.isFocusableInTouchMode = true
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(wv, true)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = NetworkConstants.USER_AGENT
+        }
+    }
+
+    fun createOAuthWebViewClient(): WebViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(
+            view: WebView?,
+            request: WebResourceRequest?
+        ): Boolean {
+            val uri = request?.url ?: return false
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme == "http" || scheme == "https") {
+                return false
+            }
+            // Prevent VK ID / social OAuth app schemes (vk://, vkauthorize://, intent://) from blanking the WebView
+            if (scheme == "intent") {
+                val raw = uri.toString()
+                val fallback = Regex("S\\.browser_fallback_url=([^;]+)").find(raw)?.groupValues?.get(1)
+                if (!fallback.isNullOrBlank()) {
+                    val decoded = Uri.decode(fallback)
+                    if (decoded.startsWith("http://") || decoded.startsWith("https://")) {
+                        view?.loadUrl(decoded)
+                    }
+                }
+            }
+            return true
+        }
+
+        override fun onPageFinished(view: WebView?, url: String?) {
+            super.onPageFinished(view, url)
+            CookieManager.getInstance().flush()
+        }
+    }
 
     fun verifyAndSaveSession() {
         val wv = webViewRef ?: return
@@ -74,7 +159,7 @@ fun WebLoginScreen(
             (function() {
                 var result = { token: '', user: '', domLoggedIn: false, url: location.href };
                 try {
-                    var keys = ['auth', 'token', 'access_token', 'auth_token', 'user'];
+                    var keys = ['auth', 'token', 'access_token', 'auth_token', 'user', 'persist:auth', 'persist:user'];
                     for (var i = 0; i < keys.length; i++) {
                         var v = localStorage.getItem(keys[i]);
                         if (!v) continue;
@@ -82,6 +167,7 @@ fun WebLoginScreen(
                             var p = JSON.parse(v);
                             if (p && p.token && p.token.access_token) result.token = String(p.token.access_token);
                             else if (p && p.access_token) result.token = String(p.access_token);
+                            else if (p && typeof p.token === 'string' && p.token.length > 20) result.token = p.token.replace(/^"|"$/g, '');
                             if (p && p.auth && p.auth.username) result.user = String(p.auth.username);
                             else if (p && p.user && p.user.username) result.user = String(p.user.username);
                             else if (p && p.username) result.user = String(p.username);
@@ -136,7 +222,13 @@ fun WebLoginScreen(
                         }
                         .toMap()
 
-                    // Site-specific real authentication checks (ignores anti-bot/guest cookies like __ddg*, JSESSIONID, _ym_*)
+                    // Extract ReManga token directly from cookie if present
+                    if (sourceId == "remanga" && token.isBlank()) {
+                        token = cookieMap.entries.firstOrNull { (k, v) ->
+                            (k.equals("token", ignoreCase = true) || k.equals("access_token", ignoreCase = true)) && v.length > 20
+                        }?.value.orEmpty()
+                    }
+
                     val hasRealAuthCookie = when (sourceId) {
                         "mangalib", "hentailib", "slashlib", "ranobelib" ->
                             token.length > 20 || cookieMap.keys.any { k ->
@@ -144,7 +236,9 @@ fun WebLoginScreen(
                             }
                         "remanga" ->
                             token.length > 20 || cookieMap.keys.any { k ->
-                                k.equals("token", ignoreCase = true) || k.equals("user", ignoreCase = true)
+                                k.equals("token", ignoreCase = true) ||
+                                    k.equals("access_token", ignoreCase = true) ||
+                                    k.equals("user", ignoreCase = true)
                             }
                         "readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib" ->
                             domLoggedIn || cookieMap.keys.any { k ->
@@ -205,22 +299,34 @@ fun WebLoginScreen(
             .padding(bottom = safeBottom)
     ) {
         CompactTopBar(
-            title = "Вход: ${sourceInfo?.name ?: sourceId}",
+            title = if (popupWebViewRef != null) "Авторизация (${sourceInfo?.name ?: sourceId})" else "Вход: ${sourceInfo?.name ?: sourceId}",
             leading = {
-                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                IconButton(
+                    onClick = {
+                        if (popupWebViewRef != null) {
+                            closePopupWindow()
+                        } else {
+                            onBack()
+                        }
+                    },
+                    modifier = Modifier.size(34.dp)
+                ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", modifier = Modifier.size(20.dp))
                 }
             },
             actions = {
                 IconButton(
-                    onClick = { webViewRef?.reload() },
+                    onClick = { (popupWebViewRef ?: webViewRef)?.reload() },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Обновить", modifier = Modifier.size(19.dp))
                 }
                 Button(
                     enabled = !verifying,
-                    onClick = { verifyAndSaveSession() },
+                    onClick = {
+                        if (popupWebViewRef != null) closePopupWindow()
+                        verifyAndSaveSession()
+                    },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
@@ -264,44 +370,72 @@ fun WebLoginScreen(
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                WebView(ctx).apply {
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.setSupportMultipleWindows(false)
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    settings.userAgentString = NetworkConstants.USER_AGENT
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean = false
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            super.onPageFinished(view, url)
-                            CookieManager.getInstance().flush()
-                        }
-                    }
+                val container = FrameLayout(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                val mainWv = WebView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    configureWebViewSettings(this)
+                    webViewClient = createOAuthWebViewClient()
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progress = newProgress
                         }
+
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: Message?
+                        ): Boolean {
+                            closePopupWindow()
+                            val childWv = WebView(ctx).apply {
+                                layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                configureWebViewSettings(this)
+                                webViewClient = createOAuthWebViewClient()
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(v: WebView?, newProgress: Int) {
+                                        progress = newProgress
+                                    }
+
+                                    override fun onCloseWindow(window: WebView?) {
+                                        closePopupWindow()
+                                    }
+                                }
+                            }
+                            container.addView(childWv)
+                            childWv.requestFocus()
+                            popupWebViewRef = childWv
+                            val transport = resultMsg?.obj as? WebView.WebViewTransport
+                            if (transport != null) {
+                                transport.webView = childWv
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+                            closePopupWindow()
+                            return false
+                        }
+
+                        override fun onCloseWindow(window: WebView?) {
+                            closePopupWindow()
+                        }
                     }
                     loadUrl(sourceInfo?.loginUrl ?: "https://mangalib.me")
                     requestFocus()
-                    webViewRef = this
                 }
+                container.addView(mainWv)
+                containerRef = container
+                webViewRef = mainWv
+                container
             }
         )
     }

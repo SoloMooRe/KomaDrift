@@ -1,5 +1,6 @@
 package com.mangaflow.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,12 +23,14 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,11 +121,30 @@ fun DownloadsScreen(
             ) {
                 if (activeTasks.isNotEmpty()) {
                     item {
-                        Text(
-                            text = "Очередь загрузки",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
+                        val cancelRed = Color(0xFFFF4D67)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Очередь загрузки (${activeTasks.size})",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            OutlinedButton(
+                                onClick = { repository.downloadManager.cancelAllDownloads() },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = cancelRed),
+                                border = BorderStroke(1.dp, cancelRed.copy(alpha = 0.85f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Отменить все", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
                     items(activeTasks, key = { "task_${it.chapterKey}" }) { task ->
                         Card(
@@ -150,13 +173,16 @@ fun DownloadsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (task.status == DownloadStatus.FAILED) {
-                                        IconButton(
-                                            onClick = { repository.downloadManager.dismissTask(task.chapterKey) },
-                                            modifier = Modifier.size(30.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Убрать", modifier = Modifier.size(18.dp))
-                                        }
+                                    IconButton(
+                                        onClick = { repository.downloadManager.cancelDownload(task.chapterKey) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Отменить",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))

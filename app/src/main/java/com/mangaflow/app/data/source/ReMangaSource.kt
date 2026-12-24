@@ -31,7 +31,7 @@ class ReMangaSource(
         id = "remanga",
         name = "ReManga",
         baseUrl = "https://remanga.org",
-        loginUrl = "https://remanga.org/signin",
+        loginUrl = "https://remanga.org/auth",
         languages = setOf(MangaLanguage.RU),
         supportsDirectLogin = true,
         supportsTokenAuth = true,

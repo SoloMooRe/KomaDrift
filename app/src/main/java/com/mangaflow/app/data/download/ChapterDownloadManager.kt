@@ -16,9 +16,12 @@ import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.source.SourceRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,10 +29,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 class ChapterDownloadManager(
     private val context: Context,
@@ -42,6 +47,8 @@ class ChapterDownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrency = Semaphore(2)
     private val gson = Gson()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
 
     private val _activeTasks = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val activeTasks: StateFlow<Map<String, DownloadTaskState>> = _activeTasks.asStateFlow()
@@ -73,11 +80,37 @@ class ChapterDownloadManager(
             )
         )
 
-        scope.launch {
-            concurrency.withPermit {
-                performDownload(manga, chapter)
+        val job = scope.launch {
+            try {
+                concurrency.withPermit {
+                    ensureActive()
+                    performDownload(manga, chapter)
+                }
+            } finally {
+                activeJobs.remove(key)
+                activeCalls.remove(key)
             }
         }
+        activeJobs[key] = job
+    }
+
+    fun cancelDownload(chapterKey: String) {
+        activeCalls.remove(chapterKey)?.cancel()
+        activeJobs.remove(chapterKey)?.cancel()
+        dismissTask(chapterKey)
+    }
+
+    fun cancelAllDownloads() {
+        val callsSnapshot = activeCalls.values.toList()
+        activeCalls.clear()
+        callsSnapshot.forEach { runCatching { it.cancel() } }
+
+        val jobsSnapshot = activeJobs.values.toList()
+        activeJobs.clear()
+        jobsSnapshot.forEach { it.cancel() }
+
+        val next = _activeTasks.value.filterValues { it.status == DownloadStatus.COMPLETED }
+        _activeTasks.value = next
     }
 
     fun enqueueBatch(manga: MangaItem, chapters: List<ChapterItem>) {
@@ -86,6 +119,7 @@ class ChapterDownloadManager(
 
     private suspend fun performDownload(manga: MangaItem, chapter: ChapterItem) {
         val key = chapter.uniqueKey
+        val dir = File(downloadsRoot, "${chapter.sourceId}/${hashKey(manga.uniqueKey)}/${hashKey(key)}")
         try {
             val source = sourceRegistry.getById(chapter.sourceId)
                 ?: throw IllegalStateException("Источник ${chapter.sourceId} не найден")
@@ -104,7 +138,6 @@ class ChapterDownloadManager(
                 )
             )
 
-            val dir = File(downloadsRoot, "${chapter.sourceId}/${hashKey(manga.uniqueKey)}/${hashKey(key)}")
             if (dir.exists()) dir.deleteRecursively()
             dir.mkdirs()
 
@@ -173,15 +206,21 @@ class ChapterDownloadManager(
                 if (!page.referer.isNullOrBlank()) {
                     reqBuilder.header("Referer", page.referer)
                 }
-                client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
+                val call = client.newCall(reqBuilder.build())
+                activeCalls[key] = call
+                try {
+                    call.execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
+                        }
+                        val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
+                        val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                        val outFile = File(dir, "%04d.%s".format(idx, ext))
+                        outFile.writeBytes(bytes)
+                        totalBytes += bytes.size
                     }
-                    val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
-                    val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
-                    val outFile = File(dir, "%04d.%s".format(idx, ext))
-                    outFile.writeBytes(bytes)
-                    totalBytes += bytes.size
+                } finally {
+                    activeCalls.remove(key, call)
                 }
             }
 
@@ -215,7 +254,16 @@ class ChapterDownloadManager(
                     status = DownloadStatus.COMPLETED
                 )
             )
+        } catch (ce: CancellationException) {
+            runCatching { if (dir.exists()) dir.deleteRecursively() }
+            dismissTask(key)
+            throw ce
         } catch (e: Exception) {
+            if (activeJobs[key]?.isCancelled == true || !activeJobs.containsKey(key)) {
+                runCatching { if (dir.exists()) dir.deleteRecursively() }
+                dismissTask(key)
+                return
+            }
             updateTask(
                 DownloadTaskState(
                     chapterKey = key,
