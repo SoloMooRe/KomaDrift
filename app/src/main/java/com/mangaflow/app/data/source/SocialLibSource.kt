@@ -1,0 +1,288 @@
+package com.mangaflow.app.data.source
+
+import com.google.gson.JsonElement
+import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaItem
+import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.model.SourceInfo
+import okhttp3.OkHttpClient
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+
+/**
+ * Unified SocialLib (`api.cdnlibs.org`) adapter powering:
+ * - MangaLib  (siteId = 1, MANGA)
+ * - SlashLib  (siteId = 2, MANGA)
+ * - RanobeLib (siteId = 3, RANOBE)
+ * - HentaiLib (siteId = 4, MANGA 18+)
+ */
+class SocialLibSource(
+    private val client: OkHttpClient,
+    private val siteId: Int,
+    private val fallbackImageServer: String,
+    override val info: SourceInfo
+) : MangaSource {
+
+    private val apiBase = "https://api.cdnlibs.org/api"
+    private val apiHeaders = mapOf(
+        "Site-Id" to siteId.toString(),
+        "Referer" to "${info.baseUrl}/",
+        "Origin" to info.baseUrl,
+        "Accept" to "application/json"
+    )
+
+    @Volatile
+    private var cachedImageServer: String? = null
+
+    override fun cookieDomains(): List<String> = listOf(
+        info.baseUrl,
+        "https://api.cdnlibs.org",
+        "https://auth.lib.social"
+    )
+
+    private suspend fun getImageServerBase(): String {
+        cachedImageServer?.let { return it }
+        return try {
+            val raw = client.getString("$apiBase/constants?fields[]=imageServers", apiHeaders)
+            val root = JsonParser.parseString(raw).asJsonObject
+            val servers = root.obj("data")?.getAsJsonArray("imageServers")
+            var chosen: String? = null
+            if (servers != null) {
+                for (el in servers) {
+                    val obj = el.asJsonObject
+                    val id = obj.str("id")
+                    val url = obj.str("url")
+                    val siteIds = obj.getAsJsonArray("site_ids")
+                    val matchesSite = siteIds == null || siteIds.any { it.asInt == siteId }
+                    if (matchesSite && url.startsWith("http")) {
+                        if (id == "compress" || id == "download") {
+                            chosen = url.trimEnd('/')
+                            break
+                        } else if (chosen == null && (id == "main" || id == "secondary")) {
+                            chosen = url.trimEnd('/')
+                        }
+                    }
+                }
+            }
+            (chosen ?: fallbackImageServer).also { cachedImageServer = it }
+        } catch (_: Exception) {
+            fallbackImageServer
+        }
+    }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN) return emptyList()
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=views", apiHeaders)
+        return parseList(raw)
+    }
+
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN) return emptyList()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&q=$encoded&page=$page", apiHeaders)
+        return parseList(raw)
+    }
+
+    private fun parseList(raw: String): List<MangaItem> {
+        val root = JsonParser.parseString(raw).asJsonObject
+        val data = root.getAsJsonArray("data") ?: return emptyList()
+        return data.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val slugUrl = obj.str("slug_url").ifBlank { obj.str("slug") }
+            if (slugUrl.isBlank()) return@mapNotNull null
+            val rusName = obj.str("rus_name")
+            val name = obj.str("name")
+            val engName = obj.str("eng_name")
+            val displayTitle = rusName.ifBlank { name.ifBlank { engName } }
+            val coverObj = obj.obj("cover")
+            val coverUrl = coverObj?.str("default")?.ifBlank { coverObj.str("thumbnail") }.orEmpty()
+            val rating = obj.obj("rating")?.str("averageFormated").orEmpty()
+            val typeLabel = obj.obj("type")?.str("label").orEmpty()
+            MangaItem(
+                sourceId = info.id,
+                sourceName = info.name,
+                id = slugUrl,
+                title = displayTitle,
+                altTitle = engName.ifBlank { name },
+                coverUrl = coverUrl,
+                language = MangaLanguage.RU,
+                contentType = info.contentType,
+                rating = rating,
+                status = typeLabel,
+                extraRef = slugUrl
+            )
+        }
+    }
+
+    override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
+        val slugUrl = manga.extraRef.ifBlank { manga.id }
+        val detailsUrl = "$apiBase/manga/$slugUrl?fields[]=summary&fields[]=genres&fields[]=authors&fields[]=status_id"
+        var description = ""
+        var author = ""
+        var status = manga.status
+        val genres = mutableListOf<String>()
+        var updatedCover = manga.coverUrl
+
+        try {
+            val rawDetails = client.getString(detailsUrl, apiHeaders)
+            val data = JsonParser.parseString(rawDetails).asJsonObject.obj("data")
+            if (data != null) {
+                description = extractRichText(data.get("summary")).joinToString("\n\n")
+                data.getAsJsonArray("genres")?.forEach { g ->
+                    g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+                }
+                val authorsArr = data.getAsJsonArray("authors")
+                if (authorsArr != null && authorsArr.size() > 0) {
+                    author = authorsArr.mapNotNull { it.asJsonObject.str("name").takeIf(String::isNotBlank) }
+                        .joinToString(", ")
+                }
+                data.obj("status")?.str("label")?.takeIf { it.isNotBlank() }?.let { status = it }
+                data.obj("cover")?.str("default")?.takeIf { it.isNotBlank() }?.let { updatedCover = it }
+            }
+        } catch (_: Exception) {
+        }
+
+        val chaptersRaw = client.getString("$apiBase/manga/$slugUrl/chapters", apiHeaders)
+        val chArr = JsonParser.parseString(chaptersRaw).asJsonObject.getAsJsonArray("data")
+        val chapters = mutableListOf<ChapterItem>()
+        if (chArr != null) {
+            for (el in chArr) {
+                val obj = el.asJsonObject
+                val chId = obj.str("id")
+                val volume = obj.str("volume")
+                val number = obj.str("number")
+                val name = obj.str("name")
+                val branches = obj.getAsJsonArray("branches")
+                val firstBranch = branches?.firstOrNull()?.asJsonObject
+                val branchId = firstBranch?.str("branch_id").orEmpty()
+                val date = firstBranch?.str("created_at")?.take(10).orEmpty()
+                val scanlator = firstBranch?.getAsJsonArray("teams")
+                    ?.firstOrNull()?.asJsonObject?.str("name").orEmpty()
+                val isBundle = obj.get("bundle_id")?.let { !it.isJsonNull } == true
+                chapters.add(
+                    ChapterItem(
+                        sourceId = info.id,
+                        mangaId = manga.id,
+                        id = chId.ifBlank { "${volume}_${number}" },
+                        title = name,
+                        number = number,
+                        volume = volume,
+                        language = MangaLanguage.RU,
+                        contentType = info.contentType,
+                        scanlator = scanlator,
+                        date = date,
+                        isPaid = isBundle,
+                        extraRef = "$slugUrl|$volume|$number|$branchId"
+                    )
+                )
+            }
+        }
+
+        return MangaDetails(
+            manga = manga.copy(coverUrl = updatedCover, status = status, contentType = info.contentType),
+            description = description.ifBlank { "Описание отсутствует." },
+            author = author,
+            status = status,
+            genres = genres,
+            chapters = chapters.reversed()
+        )
+    }
+
+    private fun buildChapterUrl(chapter: ChapterItem): String {
+        val parts = chapter.extraRef.split("|")
+        val slugUrl = parts.getOrNull(0).orEmpty().ifBlank { chapter.mangaId }
+        val volume = parts.getOrNull(1).orEmpty().ifBlank { chapter.volume.ifBlank { "1" } }
+        val number = parts.getOrNull(2).orEmpty().ifBlank { chapter.number }
+        val branchId = parts.getOrNull(3).orEmpty()
+
+        return buildString {
+            append("$apiBase/manga/$slugUrl/chapter?number=")
+            append(URLEncoder.encode(number, "UTF-8"))
+            append("&volume=")
+            append(URLEncoder.encode(volume, "UTF-8"))
+            if (branchId.isNotBlank() && branchId != "null") {
+                append("&branch_id=$branchId")
+            }
+        }
+    }
+
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+        if (info.contentType == ContentType.RANOBE) return emptyList()
+        val raw = client.getString(buildChapterUrl(chapter), apiHeaders)
+        val data = JsonParser.parseString(raw).asJsonObject.obj("data") ?: return emptyList()
+        val pagesArr = data.getAsJsonArray("pages") ?: return emptyList()
+        val serverBase = getImageServerBase()
+
+        return pagesArr.mapIndexedNotNull { index, el ->
+            val path = el.asJsonObject.str("url")
+            if (path.isBlank()) return@mapIndexedNotNull null
+            val fullUrl = when {
+                path.startsWith("http://") || path.startsWith("https://") -> path
+                else -> "$serverBase/${path.trimStart('/')}"
+            }
+            PageItem(
+                index = index,
+                imageUrl = fullUrl,
+                referer = "${info.baseUrl}/"
+            )
+        }
+    }
+
+    override suspend fun getChapterText(chapter: ChapterItem): List<String> {
+        val raw = client.getString(buildChapterUrl(chapter), apiHeaders)
+        val data = JsonParser.parseString(raw).asJsonObject.obj("data") ?: return emptyList()
+        val contentEl = data.get("content") ?: return emptyList()
+        return extractRichText(contentEl)
+    }
+
+    private fun extractRichText(el: JsonElement?): List<String> {
+        if (el == null || el.isJsonNull) return emptyList()
+        if (el.isJsonPrimitive) {
+            val html = el.asString.trim()
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parseBodyFragment(html)
+            val paragraphs = doc.select("p, h1, h2, h3, h4, li, blockquote")
+                .map { it.text().trim() }
+                .filter { it.isNotBlank() }
+            return if (paragraphs.isNotEmpty()) {
+                paragraphs
+            } else {
+                doc.text().split("\n").map { it.trim() }.filter { it.isNotBlank() }
+            }
+        }
+        if (el.isJsonObject) {
+            val paragraphs = mutableListOf<String>()
+            fun walk(node: JsonElement, currentLine: StringBuilder) {
+                if (node.isJsonObject) {
+                    val o = node.asJsonObject
+                    val type = o.str("type")
+                    if (o.has("text") && o.get("text").isJsonPrimitive) {
+                        currentLine.append(o.get("text").asString)
+                    }
+                    if (o.has("content") && o.get("content").isJsonArray) {
+                        val isBlock = type in setOf("paragraph", "heading", "blockquote", "listItem")
+                        val target = if (isBlock) StringBuilder() else currentLine
+                        for (child in o.getAsJsonArray("content")) {
+                            walk(child, target)
+                        }
+                        if (isBlock) {
+                            val text = target.toString().trim()
+                            if (text.isNotBlank()) paragraphs.add(text)
+                        }
+                    }
+                } else if (node.isJsonArray) {
+                    for (child in node.asJsonArray) walk(child, currentLine)
+                }
+            }
+            val leftover = StringBuilder()
+            walk(el, leftover)
+            leftover.toString().trim().takeIf { it.isNotBlank() }?.let { paragraphs.add(it) }
+            return paragraphs
+        }
+        return emptyList()
+    }
+}

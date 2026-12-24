@@ -1,0 +1,225 @@
+package com.mangaflow.app.data.source
+
+import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaItem
+import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.model.SourceInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+
+class ReMangaSource(
+    private val client: OkHttpClient
+) : MangaSource {
+
+    override val info = SourceInfo(
+        id = "remanga",
+        name = "ReManga",
+        baseUrl = "https://remanga.org",
+        loginUrl = "https://remanga.org/signin",
+        languages = setOf(MangaLanguage.RU),
+        supportsDirectLogin = true,
+        supportsTokenAuth = true,
+        description = "Манга, манхва и вебтуны на русском с поддержкой аккаунта"
+    )
+
+    private val apiBase = "https://api.remanga.org/api"
+    private val headers = mapOf(
+        "Referer" to "https://remanga.org/",
+        "Origin" to "https://remanga.org",
+        "Accept" to "application/json"
+    )
+
+    override fun cookieDomains(): List<String> = listOf(
+        "https://remanga.org",
+        "https://api.remanga.org"
+    )
+
+    override suspend fun directLogin(username: String, password: String): Result<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val payload = """{"user":"${username.replace("\"", "\\\"")}","password":"${password.replace("\"", "\\\"")}"}"""
+                val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url("$apiBase/users/login/")
+                    .headers(okhttp3.Headers.headersOf("Referer", "https://remanga.org/", "Origin", "https://remanga.org"))
+                    .post(body)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val respText = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(Exception("Ошибка входа (${resp.code}). Попробуйте вход через браузер."))
+                    }
+                    val root = JsonParser.parseString(respText).asJsonObject
+                    val content = root.obj("content") ?: root
+                    val token = content.str("access_token").ifBlank { content.str("token") }
+                    val user = content.str("username").ifBlank { username }
+                    if (token.isBlank()) {
+                        Result.failure(Exception("Токен не получен. Используйте вход через встроенный браузер."))
+                    } else {
+                        Result.success(user to token)
+                    }
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN) return emptyList()
+        val raw = client.getString("$apiBase/v2/search/catalog/?count=20&page=$page&ordering=-rating", headers)
+        return parseCatalog(raw)
+    }
+
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN) return emptyList()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val raw = client.getString("$apiBase/v2/search/?query=$encoded&count=20&page=$page", headers)
+        return parseCatalog(raw)
+    }
+
+    private fun normalizeMediaUrl(path: String): String {
+        if (path.isBlank()) return ""
+        return when {
+            path.startsWith("http://") || path.startsWith("https://") -> path
+            path.startsWith("/") -> "https://remanga.org$path"
+            else -> "https://remanga.org/$path"
+        }
+    }
+
+    private fun parseCatalog(raw: String): List<MangaItem> {
+        val root = JsonParser.parseString(raw).asJsonObject
+        val arr = root.getAsJsonArray("results") ?: root.getAsJsonArray("content") ?: return emptyList()
+        return arr.mapNotNull { el ->
+            val obj = el.asJsonObject
+            val dir = obj.str("dir")
+            if (dir.isBlank()) return@mapNotNull null
+            val mainName = obj.str("main_name").ifBlank { obj.str("rus_name") }
+            val secName = obj.str("secondary_name").ifBlank { obj.str("en_name") }
+            val coverObj = obj.obj("cover") ?: obj.obj("img")
+            val coverRaw = coverObj?.str("high")?.ifBlank { coverObj.str("mid") }?.ifBlank { coverObj.str("low") }.orEmpty()
+            val rating = obj.str("avg_rating")
+            val status = obj.obj("status")?.str("name").orEmpty()
+            MangaItem(
+                sourceId = info.id,
+                sourceName = info.name,
+                id = dir,
+                title = mainName.ifBlank { secName },
+                altTitle = secName,
+                coverUrl = normalizeMediaUrl(coverRaw),
+                language = MangaLanguage.RU,
+                rating = rating,
+                status = status,
+                extraRef = dir
+            )
+        }
+    }
+
+    override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
+        val dir = manga.extraRef.ifBlank { manga.id }
+        val raw = client.getString("$apiBase/v2/titles/$dir/", headers)
+        val root = JsonParser.parseString(raw).asJsonObject
+        val data = root.obj("content") ?: root
+
+        val rawDesc = data.str("description")
+        val description = if (rawDesc.isNotBlank()) Jsoup.parse(rawDesc).text() else "Описание отсутствует."
+        val status = data.obj("status")?.str("name").orEmpty().ifBlank { manga.status }
+        val genres = mutableListOf<String>()
+        data.getAsJsonArray("genres")?.forEach { g ->
+            g.asJsonObject.str("name").takeIf { it.isNotBlank() }?.let { genres.add(it) }
+        }
+        val coverObj = data.obj("cover") ?: data.obj("img")
+        val coverUrl = normalizeMediaUrl(
+            coverObj?.str("high")?.ifBlank { coverObj.str("mid") }.orEmpty()
+        ).ifBlank { manga.coverUrl }
+
+        val branches = data.getAsJsonArray("branches")
+        val branchId = branches?.firstOrNull()?.asJsonObject?.str("id").orEmpty()
+
+        val chapters = mutableListOf<ChapterItem>()
+        if (branchId.isNotBlank()) {
+            val chRaw = client.getString(
+                "$apiBase/v2/titles/chapters/?branch_id=$branchId&ordering=-index&count=150&page=1",
+                headers
+            )
+            val chRoot = JsonParser.parseString(chRaw).asJsonObject
+            val chArr = chRoot.getAsJsonArray("results") ?: chRoot.getAsJsonArray("content")
+            if (chArr != null) {
+                for (el in chArr) {
+                    val obj = el.asJsonObject
+                    val chId = obj.str("id")
+                    if (chId.isBlank()) continue
+                    val tome = obj.str("tome")
+                    val chNum = obj.str("chapter")
+                    val chName = obj.str("name")
+                    val isPaid = obj.get("is_paid")?.let { !it.isJsonNull && it.asBoolean } == true &&
+                        obj.get("is_bought")?.let { !it.isJsonNull && it.asBoolean } != true
+                    val date = obj.str("upload_date").take(10)
+                    val pub = obj.getAsJsonArray("publishers")?.firstOrNull()?.asJsonObject?.str("name").orEmpty()
+                    chapters.add(
+                        ChapterItem(
+                            sourceId = info.id,
+                            mangaId = manga.id,
+                            id = chId,
+                            title = chName,
+                            number = chNum,
+                            volume = tome,
+                            language = MangaLanguage.RU,
+                            scanlator = pub,
+                            date = date,
+                            isPaid = isPaid,
+                            extraRef = chId
+                        )
+                    )
+                }
+            }
+        }
+
+        return MangaDetails(
+            manga = manga.copy(coverUrl = coverUrl, status = status),
+            description = description,
+            status = status,
+            genres = genres,
+            chapters = chapters
+        )
+    }
+
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+        val chId = chapter.extraRef.ifBlank { chapter.id }
+        val raw = client.getString("$apiBase/v2/titles/chapters/$chId/", headers)
+        val root = JsonParser.parseString(raw).asJsonObject
+        val data = root.obj("content") ?: root
+        val pagesEl = data.get("pages") ?: return emptyList()
+        if (!pagesEl.isJsonArray) return emptyList()
+
+        val result = mutableListOf<PageItem>()
+        var pageIndex = 0
+        for (item in pagesEl.asJsonArray) {
+            if (item.isJsonArray) {
+                // Sliced webtoon pages array-of-arrays
+                for (sub in item.asJsonArray) {
+                    if (sub.isJsonObject) {
+                        val link = sub.asJsonObject.str("link")
+                        if (link.isNotBlank()) {
+                            result.add(PageItem(pageIndex++, link, referer = "https://remanga.org/"))
+                        }
+                    }
+                }
+            } else if (item.isJsonObject) {
+                val link = item.asJsonObject.str("link")
+                if (link.isNotBlank()) {
+                    result.add(PageItem(pageIndex++, link, referer = "https://remanga.org/"))
+                }
+            }
+        }
+        return result
+    }
+}

@@ -1,0 +1,355 @@
+package com.mangaflow.app.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.MangaItem
+import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.repository.MangaRepository
+import com.mangaflow.app.ui.components.CompactChip
+import com.mangaflow.app.ui.components.CompactSearchBar
+import com.mangaflow.app.ui.components.CompactTopBar
+import com.mangaflow.app.ui.components.MangaGridCard
+import com.mangaflow.app.ui.components.SourcesPickerSheet
+import kotlinx.coroutines.launch
+
+@Composable
+fun CatalogScreen(
+    repository: MangaRepository,
+    contentType: ContentType = ContentType.MANGA,
+    onOpenManga: (String) -> Unit
+) {
+    val enabledSources by repository.preferences.enabledSources.collectAsState()
+    val selectedLanguage by if (contentType == ContentType.MANGA) {
+        repository.preferences.selectedLanguage.collectAsState()
+    } else {
+        repository.preferences.ranobeLanguage.collectAsState()
+    }
+    val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+    val typeSources = remember(contentType) { repository.sourceRegistry.getInfoByType(contentType) }
+    val enabledCountForType = remember(enabledSources, typeSources) {
+        typeSources.count { it.id in enabledSources }
+    }
+    val scope = rememberCoroutineScope()
+
+    var query by remember { mutableStateOf("") }
+    var submittedQuery by remember { mutableStateOf("") }
+    var items by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
+    var sourceErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var currentPage by remember { mutableIntStateOf(1) }
+    var showSourcesSheet by remember { mutableStateOf(false) }
+
+    fun load(page: Int, append: Boolean) {
+        if (offlineOnly) {
+            items = emptyList()
+            sourceErrors = emptyMap()
+            return
+        }
+        scope.launch {
+            isLoading = true
+            val result = repository.loadCatalog(
+                query = submittedQuery,
+                language = selectedLanguage,
+                enabledSourceIds = enabledSources,
+                contentType = contentType,
+                page = page
+            )
+            items = if (append) {
+                (items + result.items).distinctBy { it.uniqueKey }
+            } else {
+                result.items
+            }
+            sourceErrors = result.sourceErrors
+            currentPage = page
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(enabledSources, selectedLanguage, submittedQuery, offlineOnly, contentType) {
+        load(page = 1, append = false)
+    }
+
+    val titleText = if (contentType == ContentType.MANGA) "Каталог манги" else "Каталог ранобэ"
+    val searchPlaceholder = if (contentType == ContentType.MANGA) {
+        "Поиск манги (RU / EN)..."
+    } else {
+        "Поиск ранобэ (RU / EN)..."
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Ultra-compact top bar (44dp)
+        CompactTopBar(
+            title = titleText,
+            actions = {
+                CompactChip(
+                    label = "Сайты ($enabledCountForType)",
+                    selected = false,
+                    onClick = { showSourcesSheet = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Checklist,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                )
+                IconButton(
+                    onClick = { load(page = 1, append = false) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Обновить",
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        )
+
+        // Compact single-line search bar (36dp)
+        CompactSearchBar(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = searchPlaceholder,
+            onSearch = { submittedQuery = query.trim() },
+            onClear = {
+                query = ""
+                submittedQuery = ""
+            },
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+        )
+
+        // Compact language row (28dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MangaLanguage.entries.forEach { lang ->
+                CompactChip(
+                    label = lang.labelRu,
+                    selected = selectedLanguage == lang,
+                    onClick = {
+                        if (contentType == ContentType.MANGA) {
+                            repository.preferences.setLanguage(lang)
+                        } else {
+                            repository.preferences.setRanobeLanguage(lang)
+                        }
+                    }
+                )
+            }
+        }
+
+        // Tiny single-line status strip if any source timed out
+        if (sourceErrors.isNotEmpty() && !offlineOnly) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "Не ответили: ${sourceErrors.keys.joinToString(", ")}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        when {
+            offlineOnly -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(46.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("Оффлайн-режим активен", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Читайте скачанные главы во вкладке «Загрузки» или отключите оффлайн-режим.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { repository.preferences.setOfflineOnlyMode(false) }) {
+                            Text("Выйти из оффлайн-режима")
+                        }
+                    }
+                }
+            }
+
+            enabledCountForType == 0 -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Не выбраны сайты", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Отметьте галочками нужные сайты для прогрузки.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { showSourcesSheet = true }) {
+                            Text("Выбрать сайты")
+                        }
+                    }
+                }
+            }
+
+            isLoading && items.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(modifier = Modifier.size(30.dp), strokeWidth = 3.dp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Загрузка тайтлов...",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            items.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Ничего не найдено", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Попробуйте другой запрос, смените язык или выберите другие сайты.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = { load(page = 1, append = false) }) {
+                            Text("Повторить")
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // Dense 3-column adaptive grid so 6-9+ titles fit cleanly on screen
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 100.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(items, key = { it.uniqueKey }) { item ->
+                        MangaGridCard(
+                            title = item.title,
+                            coverUrl = item.coverUrl,
+                            sourceBadge = item.sourceName,
+                            langBadge = item.language.badge,
+                            rating = item.rating,
+                            onClick = {
+                                repository.cacheManga(item)
+                                onOpenManga(item.uniqueKey)
+                            }
+                        )
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            } else {
+                                OutlinedButton(onClick = { load(page = currentPage + 1, append = true) }) {
+                                    Text("Загрузить ещё", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSourcesSheet) {
+        SourcesPickerSheet(
+            title = if (contentType == ContentType.MANGA) "Сайты манги" else "Сайты ранобэ",
+            sources = typeSources,
+            enabledSources = enabledSources,
+            onToggle = { id, checked -> repository.preferences.setSourceEnabled(id, checked) },
+            onDismiss = { showSourcesSheet = false }
+        )
+    }
+}

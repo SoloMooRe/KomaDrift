@@ -1,0 +1,88 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Версия релиза (например: v1.2.1)'
+        required: true
+        default: 'v1.2.1'
+      version_code:
+        description: 'Числовой код версии (увеличивайте каждый релиз, например: 4)'
+        required: true
+        default: '4'
+      release_notes:
+        description: 'Описание изменений (changelog)'
+        required: false
+        default: 'Обновление источников и улучшения стабильности.'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.version_tag }}"
+            CODE="${{ github.event.inputs.version_code }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            CODE=$(( $(git rev-list --count HEAD) + 2 ))
+          fi
+          CLEAN_VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Release Keystore (if configured in Secrets)
+        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > app/mangaflow-release.jks
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests and build Release APK
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          RELEASE_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          KEYSTORE_FILE: mangaflow-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk KomaDrift.apk
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: KomaDrift ${{ steps.meta.outputs.tag }}
+          body: ${{ github.event.inputs.release_notes || '' }}
+          generate_release_notes: true
+          files: |
+            KomaDrift.apk

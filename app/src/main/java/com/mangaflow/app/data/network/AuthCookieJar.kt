@@ -1,0 +1,70 @@
+package com.mangaflow.app.data.network
+
+import android.webkit.CookieManager
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Bridges Android WebView CookieManager with OkHttp so logging in via the built-in
+ * browser WebView automatically authenticates API & image requests for that site.
+ * Also supports graceful in-memory fallback when running outside Android runtime (tests).
+ */
+class WebViewCookieJar : CookieJar {
+    private val memoryStore = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+    private fun safeCookieManager(): CookieManager? = try {
+        CookieManager.getInstance()
+    } catch (_: Throwable) {
+        null
+    }
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        val cm = safeCookieManager()
+        if (cm != null) {
+            val urlStr = url.toString()
+            cookies.forEach { cookie ->
+                cm.setCookie(urlStr, cookie.toString())
+            }
+            cm.flush()
+        } else {
+            val list = memoryStore.getOrPut(url.host) { mutableListOf() }
+            list.removeAll { existing -> cookies.any { it.name == existing.name } }
+            list.addAll(cookies)
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val cm = safeCookieManager()
+        if (cm != null) {
+            val raw = cm.getCookie(url.toString()) ?: return emptyList()
+            return raw.split(";")
+                .mapNotNull { part ->
+                    val trimmed = part.trim()
+                    if (trimmed.isEmpty()) null else Cookie.parse(url, trimmed)
+                }
+        }
+        return memoryStore[url.host]?.toList() ?: emptyList()
+    }
+
+    fun hasCookiesFor(url: String): Boolean {
+        val cm = safeCookieManager() ?: return false
+        val raw = cm.getCookie(url)
+        return !raw.isNullOrBlank()
+    }
+
+    fun clearCookiesForDomains(domains: List<String>) {
+        val cm = safeCookieManager() ?: return
+        domains.forEach { domain ->
+            val raw = cm.getCookie(domain) ?: return@forEach
+            raw.split(";").forEach { cookiePart ->
+                val name = cookiePart.trim().substringBefore("=")
+                if (name.isNotBlank()) {
+                    cm.setCookie(domain, "$name=; Max-Age=0; Path=/")
+                }
+            }
+        }
+        cm.flush()
+    }
+}

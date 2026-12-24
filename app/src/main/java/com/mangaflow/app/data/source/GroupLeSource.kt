@@ -1,0 +1,243 @@
+package com.mangaflow.app.data.source
+
+import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaItem
+import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.model.SourceInfo
+import okhttp3.OkHttpClient
+import org.jsoup.Jsoup
+import java.net.URLEncoder
+
+/**
+ * Unified GroupLe / ReadManga ecosystem adapter powering:
+ * - ReadManga  (readmanga.club -> a.zazaza.me)
+ * - SeiManga   (1.seimanga.me)
+ * - SelfManga  (1.selfmanga.live)
+ * - MintManga  (2.mintmanga.one / 1.seimanga.me mirror)
+ * - LibreBook  (1.librebook.me - RU Ranobe / Books)
+ * - SelfLib    (1.selflib.me   - RU Ranobe / Samizdat)
+ */
+class GroupLeSource(
+    private val client: OkHttpClient,
+    private val mirrors: List<String>,
+    override val info: SourceInfo
+) : MangaSource {
+
+    @Volatile
+    private var activeBaseUrl: String = info.baseUrl.trimEnd('/')
+
+    private val siteHeaders: Map<String, String>
+        get() = mapOf(
+            "Referer" to "$activeBaseUrl/",
+            "Accept" to "text/html,application/xhtml+xml,application/json,*/*"
+        )
+
+    override fun cookieDomains(): List<String> =
+        (mirrors + listOf(info.baseUrl, "https://3.grouple.co")).distinct()
+
+    private suspend fun getWithMirrorFallback(path: String): String {
+        val candidates = (listOf(activeBaseUrl) + mirrors).distinct()
+        var lastErr: Exception? = null
+        for (base in candidates) {
+            try {
+                val url = "${base.trimEnd('/')}$path"
+                val html = client.getString(url, mapOf("Referer" to "${base.trimEnd('/')}/"))
+                if (html.isNotBlank() && !html.contains("NOT FOUND")) {
+                    activeBaseUrl = base.trimEnd('/')
+                    return html
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: IllegalStateException("Сайт ${info.name} недоступен")
+    }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN) return emptyList()
+        val path = if (page <= 1) "/" else "/list?sortType=rate&offset=${(page - 1) * 35}"
+        val html = getWithMirrorFallback(path)
+        return parseCards(html)
+    }
+
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+        if (language == MangaLanguage.EN || page > 1) return emptyList()
+        val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val raw = getWithMirrorFallback("/search/suggestion?query=$encoded")
+        return parseSuggestions(raw)
+    }
+
+    private fun parseSuggestions(raw: String): List<MangaItem> {
+        val root = JsonParser.parseString(raw).asJsonObject
+        val arr = root.getAsJsonArray("suggestions") ?: return emptyList()
+        val items = mutableListOf<MangaItem>()
+        for (el in arr) {
+            val obj = el.asJsonObject
+            val link = obj.str("link")
+            if (link.isBlank() || link.startsWith("/person") || link.startsWith("/list")) continue
+            val fullOrRel = if (link.startsWith("http")) link else "$activeBaseUrl$link"
+            val slug = link.removePrefix(activeBaseUrl).trimStart('/')
+            val title = obj.str("value")
+            if (title.isBlank()) continue
+            val thumb = obj.str("thumbnail")
+            val rate = obj.str("rate").take(3)
+            val altNames = obj.getAsJsonArray("names")?.firstOrNull()?.asString.orEmpty()
+            items.add(
+                MangaItem(
+                    sourceId = info.id,
+                    sourceName = info.name,
+                    id = slug,
+                    title = title,
+                    altTitle = altNames,
+                    coverUrl = thumb,
+                    language = MangaLanguage.RU,
+                    contentType = info.contentType,
+                    rating = rate,
+                    extraRef = fullOrRel
+                )
+            )
+        }
+        return items
+    }
+
+    private fun parseCards(html: String): List<MangaItem> {
+        val doc = Jsoup.parse(html, activeBaseUrl)
+        val seen = HashSet<String>()
+        val items = mutableListOf<MangaItem>()
+
+        // Modern GroupLe cards: a.entity-card-tile
+        for (tile in doc.select("a.entity-card-tile, div.tile")) {
+            val linkEl = if (tile.tagName() == "a") tile else tile.selectFirst("a[href]") ?: continue
+            val href = linkEl.attr("href")
+            if (href.isBlank() || href.startsWith("#") || href.contains("/list") || href.contains("/internal")) continue
+            val absUrl = linkEl.absUrl("href").ifBlank { "$activeBaseUrl$href" }
+            val slug = href.removePrefix(activeBaseUrl).trimStart('/').substringBefore("?")
+            if (slug.isBlank() || slug.contains("/") || !seen.add(slug)) continue
+
+            val img = tile.selectFirst("img")
+            val cover = img?.attr("data-src")?.ifBlank { img.attr("data-original") }
+                ?.ifBlank { img.attr("src") }.orEmpty()
+            val title = tile.selectFirst(".entity-card-tile__title, h3 a, h3")?.text()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: img?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: continue
+            val rating = tile.selectFirst("app-user-rating-value span, .rating-badge span, .compact-rate")?.text()?.trim().orEmpty()
+
+            items.add(
+                MangaItem(
+                    sourceId = info.id,
+                    sourceName = info.name,
+                    id = slug,
+                    title = title,
+                    coverUrl = cover,
+                    language = MangaLanguage.RU,
+                    contentType = info.contentType,
+                    rating = rating,
+                    extraRef = absUrl
+                )
+            )
+        }
+        return items
+    }
+
+    override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
+        val slug = manga.id.trimStart('/')
+        val pageUrl = manga.extraRef.takeIf { it.startsWith("http") } ?: "$activeBaseUrl/$slug"
+        val html = client.getString(pageUrl, siteHeaders)
+        val doc = Jsoup.parse(html, activeBaseUrl)
+
+        val description = doc.selectFirst(".manga-description, [itemprop=description], .subject-description")
+            ?.text()?.trim().orEmpty()
+        val author = doc.select(".elem_author a, .elem_screenwriter a").eachText().joinToString(", ")
+        val genres = doc.select(".elem_genre a, .elem_tag a").eachText().distinct().take(12)
+        val cover = doc.selectFirst(".picture-fotorama img, .subject-cover img, meta[property=og:image]")
+            ?.let { it.attr("data-full").ifBlank { it.attr("src") }.ifBlank { it.attr("content") } }
+            .orEmpty().ifBlank { manga.coverUrl }
+
+        val seenCh = HashSet<String>()
+        val chapters = mutableListOf<ChapterItem>()
+        for (a in doc.select("a.chapter-link, a[href*=/vol]")) {
+            val href = a.attr("href")
+            if (!href.contains("/vol")) continue
+            val cleanHref = href.substringBefore("?")
+            val abs = a.absUrl("href").substringBefore("?").ifBlank { "$activeBaseUrl$cleanHref" }
+            if (!seenCh.add(cleanHref)) continue
+            val text = a.text().trim()
+            val volMatch = Regex("/vol([^/]+)/([^/?#]+)").find(cleanHref)
+            val vol = volMatch?.groupValues?.getOrNull(1).orEmpty()
+            val chNum = volMatch?.groupValues?.getOrNull(2).orEmpty()
+            val isPaid = a.hasClass("chapter-paid") || a.selectFirst(".fa-coins, .fa-lock") != null
+            chapters.add(
+                ChapterItem(
+                    sourceId = info.id,
+                    mangaId = manga.id,
+                    id = cleanHref.trimStart('/'),
+                    title = text,
+                    number = chNum,
+                    volume = vol,
+                    language = MangaLanguage.RU,
+                    contentType = info.contentType,
+                    isPaid = isPaid,
+                    extraRef = "$abs?mtr=1"
+                )
+            )
+        }
+
+        return MangaDetails(
+            manga = manga.copy(coverUrl = cover, contentType = info.contentType),
+            description = description.ifBlank { "Описание отсутствует." },
+            author = author,
+            genres = genres,
+            chapters = chapters
+        )
+    }
+
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+        if (info.contentType == ContentType.RANOBE) return emptyList()
+        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=1" }
+        val html = client.getString(url, siteHeaders)
+
+        // Parse rm_h.readerInit(chapterInfo, [['https://server/', '', 'path/1.jpg?...', w, h, ''], ...])
+        val initIdx = html.indexOf("rm_h.readerInit")
+        if (initIdx < 0) return emptyList()
+        val arrStart = html.indexOf("[[", initIdx)
+        val arrEnd = html.indexOf("]]", arrStart)
+        if (arrStart < 0 || arrEnd < 0) return emptyList()
+        val block = html.substring(arrStart, arrEnd + 2)
+
+        val tupleRegex = Regex("""\[['"]([^'"]*)['"],\s*['"]([^'"]*)['"],\s*['"]([^'"]+)['"]""")
+        val pages = mutableListOf<PageItem>()
+        tupleRegex.findAll(block).forEachIndexed { idx, match ->
+            val server = match.groupValues[1]
+            val prefix = match.groupValues[2]
+            val path = match.groupValues[3]
+            val fullUrl = when {
+                path.startsWith("http://") || path.startsWith("https://") -> path
+                else -> "${server.trimEnd('/')}/${prefix.trim('/')}${if (prefix.isNotBlank()) "/" else ""}${path.trimStart('/')}"
+            }
+            pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$activeBaseUrl/"))
+        }
+        return pages
+    }
+
+    override suspend fun getChapterText(chapter: ChapterItem): List<String> {
+        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=1" }
+        val html = client.getString(url, siteHeaders)
+        val doc = Jsoup.parse(html, activeBaseUrl)
+        val container = doc.selectFirst(".b-chapter-content__main, .b-chapter-content, #chapterText, .chapter-text")
+            ?: doc.body()
+        container.select("script, style, .ad, .co_ba, .comments").remove()
+        val paragraphs = container.select("p, h2, h3, blockquote")
+            .map { it.text().trim() }
+            .filter { it.length > 1 }
+        return if (paragraphs.isNotEmpty()) {
+            paragraphs
+        } else {
+            container.text().split("\n").map { it.trim() }.filter { it.isNotBlank() }
+        }
+    }
+}

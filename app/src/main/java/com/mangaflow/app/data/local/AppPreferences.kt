@@ -1,0 +1,228 @@
+package com.mangaflow.app.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.mangaflow.app.BuildConfig
+import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.NovelTheme
+import com.mangaflow.app.data.model.ReaderMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class SourceAuthState(
+    val isLoggedIn: Boolean = false,
+    val username: String = "",
+    val bearerToken: String = ""
+)
+
+class AppPreferences(context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("mangaflow_prefs", Context.MODE_PRIVATE)
+
+    private val defaultEnabledMangaSources = setOf(
+        "mangalib",
+        "remanga",
+        "readmanga",
+        "seimanga",
+        "selfmanga",
+        "hentailib",
+        "mangadex",
+        "weebcentral",
+        "mangapill"
+    )
+
+    private val defaultEnabledRanobeSources = setOf(
+        "ranobelib",
+        "librebook",
+        "selflib",
+        "freewebnovel",
+        "novelbin"
+    )
+
+    private val allKnownSourceIds = listOf(
+        "mangalib", "hentailib", "slashlib", "remanga",
+        "readmanga", "seimanga", "selfmanga", "mintmanga",
+        "mangadex", "weebcentral", "mangapill",
+        "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
+    )
+
+    private val _enabledSources = MutableStateFlow(loadEnabledSources())
+    val enabledSources: StateFlow<Set<String>> = _enabledSources.asStateFlow()
+
+    private val _selectedLanguage = MutableStateFlow(loadLanguage())
+    val selectedLanguage: StateFlow<MangaLanguage> = _selectedLanguage.asStateFlow()
+
+    private val _ranobeLanguage = MutableStateFlow(loadRanobeLanguage())
+    val ranobeLanguage: StateFlow<MangaLanguage> = _ranobeLanguage.asStateFlow()
+
+    private val _readerMode = MutableStateFlow(loadReaderMode())
+    val readerMode: StateFlow<ReaderMode> = _readerMode.asStateFlow()
+
+    private val _novelFontSize = MutableStateFlow(prefs.getInt(KEY_NOVEL_FONT_SIZE, 17))
+    val novelFontSize: StateFlow<Int> = _novelFontSize.asStateFlow()
+
+    private val _novelTheme = MutableStateFlow(NovelTheme.fromKey(prefs.getString(KEY_NOVEL_THEME, NovelTheme.DARK.key)))
+    val novelTheme: StateFlow<NovelTheme> = _novelTheme.asStateFlow()
+
+    private val _offlineOnlyMode = MutableStateFlow(prefs.getBoolean(KEY_OFFLINE_ONLY, false))
+    val offlineOnlyMode: StateFlow<Boolean> = _offlineOnlyMode.asStateFlow()
+
+    private val _darkTheme = MutableStateFlow(prefs.getBoolean(KEY_DARK_THEME, true))
+    val darkTheme: StateFlow<Boolean> = _darkTheme.asStateFlow()
+
+    private val _highRefreshRate = MutableStateFlow(prefs.getBoolean(KEY_HIGH_REFRESH, true))
+    val highRefreshRate: StateFlow<Boolean> = _highRefreshRate.asStateFlow()
+
+    private val _githubRepo = MutableStateFlow(loadGithubRepo())
+    val githubRepo: StateFlow<String> = _githubRepo.asStateFlow()
+
+    private val _autoCheckUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true))
+    val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
+    private val _authStates = MutableStateFlow(loadAllAuthStates())
+    val authStates: StateFlow<Map<String, SourceAuthState>> = _authStates.asStateFlow()
+
+    private fun loadEnabledSources(): Set<String> {
+        val migrated = prefs.getBoolean(KEY_V2_SOURCES_MIGRATED, false)
+        val stored = prefs.getStringSet(KEY_ENABLED_SOURCES, null)?.toMutableSet()
+        if (stored == null) {
+            val defaults = defaultEnabledMangaSources + defaultEnabledRanobeSources
+            prefs.edit()
+                .putStringSet(KEY_ENABLED_SOURCES, defaults)
+                .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
+                .apply()
+            return defaults
+        }
+        if (!migrated) {
+            // Preserve existing user toggles and also enable newly added v2 defaults
+            stored.addAll(listOf("readmanga", "seimanga", "selfmanga", "hentailib"))
+            stored.addAll(defaultEnabledRanobeSources)
+            prefs.edit()
+                .putStringSet(KEY_ENABLED_SOURCES, stored)
+                .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
+                .apply()
+        }
+        return stored.toSet()
+    }
+
+    private fun loadLanguage(): MangaLanguage {
+        val code = prefs.getString(KEY_LANGUAGE, MangaLanguage.ALL.code)
+        return MangaLanguage.entries.firstOrNull { it.code == code } ?: MangaLanguage.ALL
+    }
+
+    private fun loadRanobeLanguage(): MangaLanguage {
+        val code = prefs.getString(KEY_RANOBE_LANGUAGE, MangaLanguage.ALL.code)
+        return MangaLanguage.entries.firstOrNull { it.code == code } ?: MangaLanguage.ALL
+    }
+
+    private fun loadReaderMode(): ReaderMode =
+        ReaderMode.fromKey(prefs.getString(KEY_READER_MODE, ReaderMode.WEBTOON.key))
+
+    private fun loadGithubRepo(): String {
+        val saved = prefs.getString(KEY_GITHUB_REPO, null)?.trim()
+        return if (!saved.isNullOrBlank()) saved else BuildConfig.GITHUB_REPO
+    }
+
+    private fun loadAllAuthStates(): Map<String, SourceAuthState> {
+        return allKnownSourceIds.associateWith { id ->
+            SourceAuthState(
+                isLoggedIn = prefs.getBoolean("auth_logged_$id", false),
+                username = prefs.getString("auth_user_$id", "") ?: "",
+                bearerToken = prefs.getString("auth_token_$id", "") ?: ""
+            )
+        }
+    }
+
+    fun setSourceEnabled(sourceId: String, enabled: Boolean) {
+        val next = _enabledSources.value.toMutableSet()
+        if (enabled) next.add(sourceId) else next.remove(sourceId)
+        prefs.edit().putStringSet(KEY_ENABLED_SOURCES, next).apply()
+        _enabledSources.value = next
+    }
+
+    fun setLanguage(language: MangaLanguage) {
+        prefs.edit().putString(KEY_LANGUAGE, language.code).apply()
+        _selectedLanguage.value = language
+    }
+
+    fun setRanobeLanguage(language: MangaLanguage) {
+        prefs.edit().putString(KEY_RANOBE_LANGUAGE, language.code).apply()
+        _ranobeLanguage.value = language
+    }
+
+    fun setReaderMode(mode: ReaderMode) {
+        prefs.edit().putString(KEY_READER_MODE, mode.key).apply()
+        _readerMode.value = mode
+    }
+
+    fun setNovelFontSize(sizeSp: Int) {
+        val clamped = sizeSp.coerceIn(13, 28)
+        prefs.edit().putInt(KEY_NOVEL_FONT_SIZE, clamped).apply()
+        _novelFontSize.value = clamped
+    }
+
+    fun setNovelTheme(theme: NovelTheme) {
+        prefs.edit().putString(KEY_NOVEL_THEME, theme.key).apply()
+        _novelTheme.value = theme
+    }
+
+    fun setOfflineOnlyMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_OFFLINE_ONLY, enabled).apply()
+        _offlineOnlyMode.value = enabled
+    }
+
+    fun setDarkTheme(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, enabled).apply()
+        _darkTheme.value = enabled
+    }
+
+    fun setHighRefreshRate(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HIGH_REFRESH, enabled).apply()
+        _highRefreshRate.value = enabled
+    }
+
+    fun setGithubRepo(repo: String) {
+        val clean = repo.trim()
+        prefs.edit().putString(KEY_GITHUB_REPO, clean).apply()
+        _githubRepo.value = clean
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+        _autoCheckUpdates.value = enabled
+    }
+
+    fun saveSourceAuth(sourceId: String, isLoggedIn: Boolean, username: String = "", bearerToken: String = "") {
+        prefs.edit()
+            .putBoolean("auth_logged_$sourceId", isLoggedIn)
+            .putString("auth_user_$sourceId", username)
+            .putString("auth_token_$sourceId", bearerToken)
+            .apply()
+        _authStates.value = _authStates.value.toMutableMap().apply {
+            put(sourceId, SourceAuthState(isLoggedIn, username, bearerToken))
+        }
+    }
+
+    fun clearSourceAuth(sourceId: String) {
+        saveSourceAuth(sourceId, isLoggedIn = false, username = "", bearerToken = "")
+    }
+
+    fun getBearerToken(sourceId: String): String =
+        _authStates.value[sourceId]?.bearerToken.orEmpty()
+
+    companion object {
+        private const val KEY_ENABLED_SOURCES = "enabled_sources"
+        private const val KEY_V2_SOURCES_MIGRATED = "v2_sources_migrated"
+        private const val KEY_LANGUAGE = "manga_language"
+        private const val KEY_RANOBE_LANGUAGE = "ranobe_language"
+        private const val KEY_READER_MODE = "reader_mode"
+        private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
+        private const val KEY_NOVEL_THEME = "novel_theme"
+        private const val KEY_OFFLINE_ONLY = "offline_only"
+        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_HIGH_REFRESH = "high_refresh_120hz"
+        private const val KEY_GITHUB_REPO = "github_update_repo"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+    }
+}
