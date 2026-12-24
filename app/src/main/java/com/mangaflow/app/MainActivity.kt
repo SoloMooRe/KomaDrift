@@ -65,6 +65,7 @@ import com.mangaflow.app.ui.screens.LibraryScreen
 import com.mangaflow.app.ui.screens.MangaDetailsScreen
 import com.mangaflow.app.ui.screens.MenuScreen
 import com.mangaflow.app.ui.screens.ReaderScreen
+import com.mangaflow.app.ui.screens.SourcesScreen
 import com.mangaflow.app.ui.screens.WebLoginScreen
 import com.mangaflow.app.ui.theme.MangaFlowTheme
 
@@ -189,6 +190,10 @@ private fun MangaFlowRoot(
         navController.navigate("weblogin/${Uri.encode(sourceId)}")
     }
 
+    fun openSources() {
+        navController.navigate("sources")
+    }
+
     fun openAccounts() {
         navController.navigate("accounts")
     }
@@ -249,7 +254,14 @@ private fun MangaFlowRoot(
                     repository = repository,
                     updateManager = updateManager,
                     activeRefreshRateHz = activeRefreshRateHz,
+                    onOpenSources = ::openSources,
                     onOpenAccounts = ::openAccounts
+                )
+            }
+            composable("sources") {
+                SourcesScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() }
                 )
             }
             composable("accounts") {

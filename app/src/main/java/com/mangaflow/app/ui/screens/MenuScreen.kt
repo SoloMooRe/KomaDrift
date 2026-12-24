@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Language
@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,22 +40,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangaflow.app.BuildConfig
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.ReaderMode
-import com.mangaflow.app.data.model.SourceInfo
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.data.update.UpdateUiState
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactTopBar
-import com.mangaflow.app.ui.components.SmallBadge
 import kotlinx.coroutines.launch
 
 @Composable
@@ -64,6 +59,7 @@ fun MenuScreen(
     repository: MangaRepository,
     updateManager: AppUpdateManager,
     activeRefreshRateHz: Float,
+    onOpenSources: () -> Unit,
     onOpenAccounts: () -> Unit
 ) {
     val enabledSources by repository.preferences.enabledSources.collectAsState()
@@ -79,6 +75,8 @@ fun MenuScreen(
     val mangaSources = remember { repository.sourceRegistry.getInfoByType(ContentType.MANGA) }
     val ranobeSources = remember { repository.sourceRegistry.getInfoByType(ContentType.RANOBE) }
     val totalSourcesCount = mangaSources.size + ranobeSources.size
+    val enabledMangaCount = mangaSources.count { it.id in enabledSources }
+    val enabledRanobeCount = ranobeSources.count { it.id in enabledSources }
     val loggedInCount = remember(authStates) { authStates.values.count { it.isLoggedIn } }
     val scope = rememberCoroutineScope()
 
@@ -87,10 +85,10 @@ fun MenuScreen(
 
         LazyColumn(
             contentPadding = PaddingValues(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            // 1. APP SETTINGS AT THE VERY TOP
+            // 1. APP SETTINGS AT THE TOP
             item {
                 Text(
                     text = "Настройки приложения",
@@ -208,7 +206,50 @@ fun MenuScreen(
                 }
             }
 
-            // 2. DEDICATED ACCOUNTS & LOGIN SUBMENU ENTRY
+            // 2. SUBMENU: SOURCES CHECKBOXES
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenSources)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Checklist,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Выбор сайтов (галочки)",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Манга: $enabledMangaCount/${mangaSources.size} • Ранобэ: $enabledRanobeCount/${ranobeSources.size}",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 3. SUBMENU: ACCOUNTS & SITE LOGINS
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -226,8 +267,8 @@ fun MenuScreen(
                         Icon(
                             imageVector = Icons.Rounded.AccountCircle,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(26.dp)
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(24.dp)
                         )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -240,7 +281,7 @@ fun MenuScreen(
                                 text = if (loggedInCount > 0) {
                                     "Подключено аккаунтов: $loggedInCount из $totalSourcesCount"
                                 } else {
-                                    "Войти на сайты для доступа к личным спискам и главам"
+                                    "Вход на сайты (гостевой режим активен)"
                                 },
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -255,7 +296,7 @@ fun MenuScreen(
                 }
             }
 
-            // 3. ONLINE UPDATES (STRICTLY BOUND TO SoloMooRe/KomaDrift — NO REPO PICKER)
+            // 4. ONLINE UPDATES (BOUND TO SoloMooRe/KomaDrift)
             item {
                 val isChecking = updateState is UpdateUiState.Checking
                 Card(
@@ -319,97 +360,6 @@ fun MenuScreen(
                         }
                     }
                 }
-            }
-
-            // 4. MANGA SOURCE CHECKBOXES
-            item {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Сайты манги (${mangaSources.count { it.id in enabledSources }}/${mangaSources.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-            }
-
-            items(mangaSources, key = { it.id }) { src ->
-                SourceCheckboxRow(
-                    src = src,
-                    checked = src.id in enabledSources,
-                    onToggle = { repository.preferences.setSourceEnabled(src.id, it) }
-                )
-            }
-
-            // 5. RANOBE SOURCE CHECKBOXES
-            item {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Сайты ранобэ (${ranobeSources.count { it.id in enabledSources }}/${ranobeSources.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-            }
-
-            items(ranobeSources, key = { it.id }) { src ->
-                SourceCheckboxRow(
-                    src = src,
-                    checked = src.id in enabledSources,
-                    onToggle = { repository.preferences.setSourceEnabled(src.id, it) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourceCheckboxRow(
-    src: SourceInfo,
-    checked: Boolean,
-    onToggle: (Boolean) -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onToggle(!checked) }
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Checkbox(
-                checked = checked,
-                onCheckedChange = onToggle
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = src.name,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    SmallBadge(
-                        text = src.languageLabel,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    if (src.isAdult) {
-                        Spacer(Modifier.width(4.dp))
-                        SmallBadge(
-                            text = "18+",
-                            containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                            contentColor = Color.White
-                        )
-                    }
-                }
-                Text(
-                    text = src.description,
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
