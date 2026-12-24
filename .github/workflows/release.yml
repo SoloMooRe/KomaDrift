@@ -29,6 +29,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve version metadata
         id: meta
@@ -39,7 +41,7 @@ jobs:
             CODE="${{ github.event.inputs.version_code }}"
           else
             TAG="${GITHUB_REF_NAME}"
-            CODE=$(( $(git rev-list --count HEAD) + 3 ))
+            CODE=""
           fi
           CLEAN_VER="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
