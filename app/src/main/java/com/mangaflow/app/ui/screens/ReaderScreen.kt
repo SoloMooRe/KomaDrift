@@ -5,10 +5,19 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -73,8 +82,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -722,23 +740,12 @@ fun ReaderScreen(
             ) {
                 Text("Настройки ридера", style = MaterialTheme.typography.titleMedium)
 
-                // 1. Reading Mode (all 4 directions persisted!)
+                // 1. Reading Mode (3 animated gesture tiles matching modern reader UI)
                 if (!isNovel) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Режим чтения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ReaderMode.entries.forEach { mode ->
-                                CompactChip(
-                                    label = mode.labelRu,
-                                    selected = readerMode == mode,
-                                    onClick = { repository.preferences.setReaderMode(mode) }
-                                )
-                            }
-                        }
-                    }
+                    AnimatedReadingModeSelector(
+                        selectedMode = readerMode,
+                        onSelectMode = { repository.preferences.setReaderMode(it) }
+                    )
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -879,6 +886,347 @@ fun ReaderScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Animated 3-option reading mode picker (LTR swipe left, Vertical scroll up, RTL swipe right)
+ * with smooth looping phone + sliding page + pointing hand gesture animation.
+ */
+@Composable
+private fun AnimatedReadingModeSelector(
+    selectedMode: ReaderMode,
+    onSelectMode: (ReaderMode) -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "reading_mode_anim")
+    val animProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "reading_mode_progress"
+    )
+
+    val activeCaption = when (selectedMode) {
+        ReaderMode.LTR -> "Слева направо"
+        ReaderMode.RTL -> "Справа налево"
+        ReaderMode.WEBTOON, ReaderMode.BOTTOM_TO_TOP -> "Вертикальный"
+    }
+
+    val containerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    val selectedTileBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+    val subtleColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val handOutlineColor = MaterialTheme.colorScheme.surface
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Режим чтения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = activeCaption,
+                fontSize = 12.sp,
+                color = subtleColor
+            )
+        }
+
+        Surface(
+            color = containerBg,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val options = listOf(
+                    ReaderMode.LTR to (selectedMode == ReaderMode.LTR),
+                    ReaderMode.WEBTOON to (selectedMode == ReaderMode.WEBTOON || selectedMode == ReaderMode.BOTTOM_TO_TOP),
+                    ReaderMode.RTL to (selectedMode == ReaderMode.RTL)
+                )
+                options.forEach { (mode, isSelected) ->
+                    val tileBg by animateColorAsState(
+                        targetValue = if (isSelected) selectedTileBg else Color.Transparent,
+                        label = "tile_bg_${mode.key}"
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) primaryColor.copy(alpha = 0.55f) else Color.Transparent,
+                        label = "tile_border_${mode.key}"
+                    )
+                    Surface(
+                        color = tileBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = if (isSelected) BorderStroke(1.dp, borderColor) else null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(64.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectMode(mode) }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            AnimatedModeGestureIcon(
+                                mode = mode,
+                                progress = animProgress,
+                                isSelected = isSelected,
+                                strokeColor = if (isSelected) onSurfaceColor else onSurfaceColor.copy(alpha = 0.78f),
+                                accentColor = if (isSelected) primaryColor else onSurfaceColor.copy(alpha = 0.85f),
+                                pageColor = subtleColor.copy(alpha = if (isSelected) 0.42f else 0.30f),
+                                handOutlineColor = handOutlineColor,
+                                modifier = Modifier.size(width = 74.dp, height = 52.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedModeGestureIcon(
+    mode: ReaderMode,
+    progress: Float,
+    isSelected: Boolean,
+    strokeColor: Color,
+    accentColor: Color,
+    pageColor: Color,
+    handOutlineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    // Smooth gesture timing: fade-in (0..0.14), swipe (0.14..0.72), fade-out (0.72..0.88), rest (0.88..1.0)
+    val handAlpha = when {
+        progress < 0.14f -> (progress / 0.14f).coerceIn(0f, 1f)
+        progress < 0.72f -> 1f
+        progress < 0.88f -> (1f - (progress - 0.72f) / 0.16f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val rawSlide = when {
+        progress < 0.14f -> 0f
+        progress < 0.72f -> ((progress - 0.14f) / 0.58f).coerceIn(0f, 1f)
+        else -> 1f
+    }
+    val easedSlide = rawSlide * rawSlide * (3f - 2f * rawSlide)
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+
+        val phoneW = 21.dp.toPx()
+        val phoneH = 33.dp.toPx()
+        val phoneLeft = cx - phoneW / 2f
+        val phoneTop = cy - phoneH / 2f
+        val phoneRadius = 4.dp.toPx()
+        val strokeW = 1.8.dp.toPx()
+        val inset = 2.6.dp.toPx()
+
+        // 1. Side peeking pages for horizontal modes (LTR / RTL)
+        if (mode == ReaderMode.LTR || mode == ReaderMode.RTL) {
+            val sideW = 11.dp.toPx()
+            val sideH = 20.dp.toPx()
+            val sideTop = cy - sideH / 2f
+            val gap = 3.5.dp.toPx()
+            val leftCardX = phoneLeft - gap - sideW
+            val rightCardX = phoneLeft + phoneW + gap
+
+            drawRoundRect(
+                color = pageColor,
+                topLeft = Offset(leftCardX, sideTop),
+                size = Size(sideW, sideH),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+            drawRoundRect(
+                color = pageColor,
+                topLeft = Offset(rightCardX, sideTop),
+                size = Size(sideW, sideH),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+            )
+        }
+
+        // 2. Clipped animated inner page inside phone screen
+        val innerLeft = phoneLeft + inset
+        val innerTop = phoneTop + inset
+        val innerRight = phoneLeft + phoneW - inset
+        val innerBottom = phoneTop + phoneH - inset - 2.5.dp.toPx()
+        val innerW = innerRight - innerLeft
+        val innerH = innerBottom - innerTop
+
+        clipRect(innerLeft, innerTop, innerRight, innerBottom) {
+            val pageFill = if (isSelected) accentColor.copy(alpha = 0.28f) else pageColor.copy(alpha = 0.55f)
+            when (mode) {
+                ReaderMode.LTR -> {
+                    // Page glides right -> left
+                    val shift = (0.35f - easedSlide * 0.70f) * innerW
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
+                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+                ReaderMode.RTL -> {
+                    // Page glides left -> right
+                    val shift = (-0.20f + easedSlide * 0.70f) * innerW
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + shift, innerTop + 1.dp.toPx()),
+                        size = Size(innerW * 0.85f, innerH - 2.dp.toPx()),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+                else -> {
+                    // Vertical strip scrolls bottom -> top
+                    val shiftY = (0.35f - easedSlide * 0.75f) * innerH
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY),
+                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                    drawRoundRect(
+                        color = pageFill,
+                        topLeft = Offset(innerLeft + 1.dp.toPx(), innerTop + shiftY + innerH * 0.78f),
+                        size = Size(innerW - 2.dp.toPx(), innerH * 0.65f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                    )
+                }
+            }
+        }
+
+        // 3. Smartphone outer outline + subtle bottom bar
+        drawRoundRect(
+            color = strokeColor,
+            topLeft = Offset(phoneLeft, phoneTop),
+            size = Size(phoneW, phoneH),
+            cornerRadius = CornerRadius(phoneRadius, phoneRadius),
+            style = Stroke(width = strokeW)
+        )
+        drawLine(
+            color = strokeColor.copy(alpha = 0.75f),
+            start = Offset(cx - 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
+            end = Offset(cx + 3.5.dp.toPx(), phoneTop + phoneH - 3.2.dp.toPx()),
+            strokeWidth = 1.3.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+
+        // 4. Crisp directional arrow
+        val arrowColor = if (isSelected) strokeColor else strokeColor.copy(alpha = 0.85f)
+        val arrowStroke = 1.6.dp.toPx()
+        when (mode) {
+            ReaderMode.LTR -> {
+                val ax = phoneLeft - 6.dp.toPx()
+                val ay = cy
+                val len = 6.5.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax - len / 2f, ay), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay - head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax - len / 2f + head, ay + head), arrowStroke, StrokeCap.Round)
+            }
+            ReaderMode.RTL -> {
+                val ax = phoneLeft + phoneW + 6.dp.toPx()
+                val ay = cy
+                val len = 6.5.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax - len / 2f, ay), Offset(ax + len / 2f, ay), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay - head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax + len / 2f, ay), Offset(ax + len / 2f - head, ay + head), arrowStroke, StrokeCap.Round)
+            }
+            else -> {
+                val ax = cx + 4.5.dp.toPx()
+                val ay = phoneTop + 1.5.dp.toPx()
+                val len = 7.dp.toPx()
+                val head = 3.2.dp.toPx()
+                drawLine(arrowColor, Offset(ax, ay + len * 0.65f), Offset(ax, ay - len * 0.35f), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax - head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
+                drawLine(arrowColor, Offset(ax, ay - len * 0.35f), Offset(ax + head, ay - len * 0.35f + head), arrowStroke, StrokeCap.Round)
+            }
+        }
+
+        // 5. Animated pointing hand gesture
+        if (handAlpha > 0.02f) {
+            val handPos = when (mode) {
+                ReaderMode.LTR -> Offset(
+                    x = cx + (7.dp.toPx() - easedSlide * 14.dp.toPx()),
+                    y = cy + 6.5.dp.toPx()
+                )
+                ReaderMode.RTL -> Offset(
+                    x = cx + (-7.dp.toPx() + easedSlide * 14.dp.toPx()),
+                    y = cy + 6.5.dp.toPx()
+                )
+                else -> Offset(
+                    x = cx + 7.5.dp.toPx(),
+                    y = cy + (7.5.dp.toPx() - easedSlide * 11.5.dp.toPx())
+                )
+            }
+            val handAngle = when (mode) {
+                ReaderMode.LTR -> 16f
+                ReaderMode.RTL -> 20f
+                else -> -28f
+            }
+            drawPointingHand(
+                center = handPos,
+                angleDeg = handAngle,
+                fillColor = strokeColor.copy(alpha = handAlpha),
+                outlineColor = handOutlineColor.copy(alpha = handAlpha * 0.92f)
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawPointingHand(
+    center: Offset,
+    angleDeg: Float,
+    fillColor: Color,
+    outlineColor: Color
+) {
+    val u = 1.dp.toPx()
+    withTransform({
+        translate(left = center.x, top = center.y)
+        rotate(degrees = angleDeg, pivot = Offset.Zero)
+    }) {
+        val handPath = Path().apply {
+            // Pointing index finger tip at top (0, -9u)
+            moveTo(-1.3f * u, -1.5f * u)
+            lineTo(-1.3f * u, -8.2f * u)
+            quadraticTo(-1.3f * u, -9.8f * u, 0f, -9.8f * u)
+            quadraticTo(1.3f * u, -9.8f * u, 1.3f * u, -8.2f * u)
+            lineTo(1.3f * u, -2.6f * u)
+            // Curled middle, ring, pinky fingers
+            cubicTo(2.9f * u, -3.1f * u, 3.6f * u, -1.7f * u, 3.6f * u, -0.4f * u)
+            cubicTo(5.1f * u, -0.7f * u, 5.7f * u, 0.7f * u, 5.6f * u, 2.0f * u)
+            cubicTo(6.9f * u, 2.0f * u, 7.2f * u, 3.5f * u, 6.6f * u, 5.2f * u)
+            // Outer palm & wrist bottom
+            quadraticTo(5.8f * u, 8.2f * u, 2.2f * u, 8.5f * u)
+            lineTo(-1.8f * u, 8.5f * u)
+            // Thumb tucked left
+            quadraticTo(-4.8f * u, 7.6f * u, -6.2f * u, 4.2f * u)
+            quadraticTo(-7.1f * u, 2.2f * u, -5.6f * u, 1.3f * u)
+            quadraticTo(-4.2f * u, 0.6f * u, -2.8f * u, 2.3f * u)
+            lineTo(-1.3f * u, 3.0f * u)
+            close()
+        }
+        // Subtle dark halo outline so the hand stays crisp over the phone border
+        drawPath(
+            path = handPath,
+            color = outlineColor,
+            style = Stroke(width = 2.2f * u, join = StrokeJoin.Round, cap = StrokeCap.Round)
+        )
+        drawPath(path = handPath, color = fillColor)
+        // Tiny palm detail lines like in the reference icon
+        val detailColor = outlineColor.copy(alpha = outlineColor.alpha * 0.7f)
+        drawLine(detailColor, Offset(-0.4f * u, 3.2f * u), Offset(-0.4f * u, 5.8f * u), 0.9f * u, StrokeCap.Round)
+        drawLine(detailColor, Offset(1.5f * u, 3.0f * u), Offset(1.5f * u, 5.6f * u), 0.9f * u, StrokeCap.Round)
+        drawLine(detailColor, Offset(3.3f * u, 3.2f * u), Offset(3.3f * u, 5.4f * u), 0.9f * u, StrokeCap.Round)
     }
 }
 

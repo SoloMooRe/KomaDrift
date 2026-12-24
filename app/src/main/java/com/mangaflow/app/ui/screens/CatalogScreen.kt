@@ -54,6 +54,7 @@ import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaGridCard
 import com.mangaflow.app.ui.components.SourcesPickerSheet
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -84,49 +85,81 @@ fun CatalogScreen(
     var items by remember(contentType) { mutableStateOf(initialCache?.items.orEmpty()) }
     var sourceErrors by remember(contentType) { mutableStateOf(initialCache?.sourceErrors.orEmpty()) }
     var isLoading by remember(contentType) { mutableStateOf(false) }
+    var isLoadingMore by remember(contentType) { mutableStateOf(false) }
+    var hasMorePages by remember(contentType) { mutableStateOf(true) }
     var currentPage by remember(contentType) { mutableIntStateOf(initialCache?.page ?: 1) }
     var showSourcesSheet by remember(contentType) { mutableStateOf(false) }
+    var activeLoadJob by remember(contentType) { mutableStateOf<Job?>(null) }
 
     fun load(page: Int, append: Boolean) {
         if (offlineOnly) {
+            activeLoadJob?.cancel()
             items = emptyList()
             sourceErrors = emptyMap()
+            isLoading = false
+            isLoadingMore = false
             return
         }
-        scope.launch {
-            isLoading = true
-            val result = repository.loadCatalog(
-                query = submittedQuery,
-                language = selectedLanguage,
-                enabledSourceIds = enabledSources,
-                contentType = contentType,
-                page = page
-            )
-            val nextItems = if (append) {
-                (items + result.items).distinctBy { it.uniqueKey }
+        if (append && (isLoadingMore || isLoading)) return
+        if (!append) {
+            activeLoadJob?.cancel()
+        }
+        activeLoadJob = scope.launch {
+            if (append) {
+                isLoadingMore = true
             } else {
-                result.items
+                isLoading = true
+                isLoadingMore = false
+                hasMorePages = true
             }
-            items = nextItems
-            sourceErrors = result.sourceErrors
-            currentPage = page
-            isLoading = false
-            repository.saveCatalogCache(
-                contentType = contentType,
-                query = submittedQuery,
-                language = selectedLanguage,
-                enabledSources = enabledSources,
-                items = nextItems,
-                sourceErrors = result.sourceErrors,
-                page = page
-            )
+            try {
+                val result = repository.loadCatalog(
+                    query = submittedQuery,
+                    language = selectedLanguage,
+                    enabledSourceIds = enabledSources,
+                    contentType = contentType,
+                    page = page
+                )
+                if (append) {
+                    val merged = (items + result.items).distinctBy { it.uniqueKey }
+                    val addedNew = merged.size > items.size
+                    items = merged
+                    sourceErrors = result.sourceErrors
+                    if (addedNew) {
+                        currentPage = page
+                        hasMorePages = true
+                    } else if (result.sourceErrors.isEmpty()) {
+                        hasMorePages = false
+                    }
+                } else {
+                    items = result.items.distinctBy { it.uniqueKey }
+                    sourceErrors = result.sourceErrors
+                    currentPage = page
+                    hasMorePages = items.isNotEmpty()
+                }
+                repository.saveCatalogCache(
+                    contentType = contentType,
+                    query = submittedQuery,
+                    language = selectedLanguage,
+                    enabledSources = enabledSources,
+                    items = items,
+                    sourceErrors = sourceErrors,
+                    page = currentPage
+                )
+            } finally {
+                isLoading = false
+                isLoadingMore = false
+            }
         }
     }
 
     LaunchedEffect(enabledSources, selectedLanguage, submittedQuery, offlineOnly, contentType) {
         if (offlineOnly) {
+            activeLoadJob?.cancel()
             items = emptyList()
             sourceErrors = emptyMap()
+            isLoading = false
+            isLoadingMore = false
             return@LaunchedEffect
         }
         val cached = repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources)
@@ -134,7 +167,9 @@ fun CatalogScreen(
             items = cached.items
             sourceErrors = cached.sourceErrors
             currentPage = cached.page
+            hasMorePages = true
             isLoading = false
+            isLoadingMore = false
         } else {
             load(page = 1, append = false)
         }
@@ -343,7 +378,7 @@ fun CatalogScreen(
                 // Dense 3-column adaptive grid so 6-9+ titles fit cleanly on screen
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 100.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize()
@@ -371,18 +406,41 @@ fun CatalogScreen(
                             }
                         )
                     }
-                    item(span = { GridItemSpan(maxLineSpan) }) {
+                    item(key = "load_more_footer", span = { GridItemSpan(maxLineSpan) }) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                            } else {
-                                OutlinedButton(onClick = { load(page = currentPage + 1, append = true) }) {
-                                    Text("Загрузить ещё", fontSize = 13.sp)
+                            when {
+                                isLoadingMore -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                                        Text(
+                                            text = "Загрузка стр. ${currentPage + 1}...",
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                hasMorePages -> {
+                                    OutlinedButton(
+                                        onClick = { load(page = currentPage + 1, append = true) },
+                                        modifier = Modifier.height(40.dp)
+                                    ) {
+                                        Text("Загрузить ещё", fontSize = 13.sp)
+                                    }
+                                }
+                                else -> {
+                                    Text(
+                                        text = "Все доступные тайтлы загружены",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }

@@ -59,16 +59,74 @@ class GroupLeSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val path = if (page <= 1) "/" else "/list?sortType=POPULARITY&offset=${(page - 1) * 35}"
-        val html = getWithMirrorFallback(path)
+        val offset = ((page - 1).coerceAtLeast(0)) * 50
+        try {
+            val raw = getWithMirrorFallback("/api/catalog/search?sortType=POPULARITY&offset=$offset")
+            val parsed = parseCatalogApi(raw)
+            if (parsed.isNotEmpty()) return parsed
+        } catch (_: Exception) {
+        }
+        if (page > 1) return emptyList()
+        val html = getWithMirrorFallback("/")
         return parseCards(html)
     }
 
     override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
-        if (language == MangaLanguage.EN || page > 1) return emptyList()
+        if (language == MangaLanguage.EN) return emptyList()
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+        val offset = ((page - 1).coerceAtLeast(0)) * 50
+        try {
+            val raw = getWithMirrorFallback("/api/catalog/search?q=$encoded&offset=$offset")
+            val parsed = parseCatalogApi(raw)
+            if (parsed.isNotEmpty()) return parsed
+        } catch (_: Exception) {
+        }
+        if (page > 1) return emptyList()
         val raw = getWithMirrorFallback("/search/suggestion?query=$encoded")
         return parseSuggestions(raw)
+    }
+
+    private fun parseCatalogApi(raw: String): List<MangaItem> {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return emptyList()
+        val root = JsonParser.parseString(trimmed).asJsonObject
+        val arr = root.getAsJsonArray("list") ?: return emptyList()
+        val items = mutableListOf<MangaItem>()
+        for (el in arr) {
+            if (!el.isJsonObject) continue
+            val obj = el.asJsonObject
+            val elemId = obj.obj("elementId")
+            val slug = elemId?.str("linkName").orEmpty().trimStart('/')
+            val title = obj.str("name").trim()
+            if (slug.isBlank() || title.isBlank()) continue
+
+            val coverRaw = obj.str("picUrl")
+            val cover = when {
+                coverRaw.isBlank() -> ""
+                coverRaw.startsWith("http://") || coverRaw.startsWith("https://") -> coverRaw
+                coverRaw.startsWith("//") -> "https:$coverRaw"
+                else -> "$activeBaseUrl/${coverRaw.trimStart('/')}"
+            }
+            val rateRaw = obj.obj("rating")?.str("rate").orEmpty()
+            val rating = rateRaw.toDoubleOrNull()?.let { String.format(java.util.Locale.US, "%.1f", it) }.orEmpty()
+            val status = obj.obj("category")?.str("name").orEmpty()
+
+            items.add(
+                MangaItem(
+                    sourceId = info.id,
+                    sourceName = info.name,
+                    id = slug,
+                    title = title,
+                    coverUrl = cover,
+                    language = MangaLanguage.RU,
+                    contentType = info.contentType,
+                    rating = rating,
+                    status = status,
+                    extraRef = "$activeBaseUrl/$slug"
+                )
+            )
+        }
+        return items
     }
 
     private fun parseSuggestions(raw: String): List<MangaItem> {
