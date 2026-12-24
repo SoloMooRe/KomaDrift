@@ -8,6 +8,7 @@ import com.mangaflow.app.data.local.DownloadedChapterEntity
 import com.mangaflow.app.data.local.LibraryDao
 import com.mangaflow.app.data.local.LibraryMangaEntity
 import com.mangaflow.app.data.local.ProgressDao
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
@@ -33,6 +34,7 @@ data class CatalogCacheEntry(
     val query: String,
     val language: MangaLanguage,
     val enabledSources: Set<String>,
+    val filter: CatalogFilter,
     val items: List<MangaItem>,
     val sourceErrors: Map<String, String>,
     val page: Int,
@@ -60,7 +62,8 @@ class MangaRepository(
     fun getValidCatalogCache(
         contentType: ContentType,
         language: MangaLanguage,
-        enabledSources: Set<String>
+        enabledSources: Set<String>,
+        filter: CatalogFilter? = null
     ): CatalogCacheEntry? {
         val entry = catalogCache[contentType] ?: return null
         val age = System.currentTimeMillis() - entry.savedAtMillis
@@ -71,6 +74,9 @@ class MangaRepository(
         if (entry.language != language || entry.enabledSources != enabledSources) {
             return null
         }
+        if (filter != null && entry.filter != filter) {
+            return null
+        }
         return entry
     }
 
@@ -79,6 +85,7 @@ class MangaRepository(
         query: String,
         language: MangaLanguage,
         enabledSources: Set<String>,
+        filter: CatalogFilter = CatalogFilter(),
         items: List<MangaItem>,
         sourceErrors: Map<String, String>,
         page: Int
@@ -87,6 +94,7 @@ class MangaRepository(
             query = query,
             language = language,
             enabledSources = enabledSources.toSet(),
+            filter = filter,
             items = items,
             sourceErrors = sourceErrors,
             page = page,
@@ -131,7 +139,8 @@ class MangaRepository(
         language: MangaLanguage,
         enabledSourceIds: Set<String>,
         contentType: ContentType = ContentType.MANGA,
-        page: Int = 1
+        page: Int = 1,
+        filter: CatalogFilter = CatalogFilter()
     ): CatalogResult = coroutineScope {
         val activeSources = sourceRegistry.getActiveSources(enabledSourceIds, language, contentType)
         if (activeSources.isEmpty()) {
@@ -143,9 +152,9 @@ class MangaRepository(
             async {
                 try {
                     val items = if (query.isBlank()) {
-                        source.getPopular(language, page)
+                        source.getPopular(language, page, filter)
                     } else {
-                        source.search(query, language, page)
+                        source.search(query, language, page, filter)
                     }
                     items.forEach { cacheManga(it) }
                     items

@@ -2,6 +2,7 @@ package com.mangaflow.app.data.source
 
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
@@ -20,7 +21,20 @@ interface MangaSource {
 
     suspend fun getPopular(language: MangaLanguage, page: Int = 1): List<MangaItem>
 
+    suspend fun getPopular(
+        language: MangaLanguage,
+        page: Int = 1,
+        filter: CatalogFilter
+    ): List<MangaItem> = getPopular(language, page)
+
     suspend fun search(query: String, language: MangaLanguage, page: Int = 1): List<MangaItem>
+
+    suspend fun search(
+        query: String,
+        language: MangaLanguage,
+        page: Int = 1,
+        filter: CatalogFilter
+    ): List<MangaItem> = search(query, language, page)
 
     suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails
 

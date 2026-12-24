@@ -1,35 +1,46 @@
 package com.mangaflow.app.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,22 +52,29 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaGridCard
 import com.mangaflow.app.ui.components.SourcesPickerSheet
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CatalogScreen(
     repository: MangaRepository,
@@ -82,6 +100,7 @@ fun CatalogScreen(
 
     var query by remember(contentType) { mutableStateOf(initialCache?.query.orEmpty()) }
     var submittedQuery by remember(contentType) { mutableStateOf(initialCache?.query.orEmpty()) }
+    var catalogFilter by remember(contentType) { mutableStateOf(initialCache?.filter ?: CatalogFilter()) }
     var items by remember(contentType) { mutableStateOf(initialCache?.items.orEmpty()) }
     var sourceErrors by remember(contentType) { mutableStateOf(initialCache?.sourceErrors.orEmpty()) }
     var isLoading by remember(contentType) { mutableStateOf(false) }
@@ -89,6 +108,7 @@ fun CatalogScreen(
     var hasMorePages by remember(contentType) { mutableStateOf(true) }
     var currentPage by remember(contentType) { mutableIntStateOf(initialCache?.page ?: 1) }
     var showSourcesSheet by remember(contentType) { mutableStateOf(false) }
+    var showFilterSheet by remember(contentType) { mutableStateOf(false) }
     var activeLoadJob by remember(contentType) { mutableStateOf<Job?>(null) }
 
     fun load(page: Int, append: Boolean) {
@@ -118,7 +138,8 @@ fun CatalogScreen(
                     language = selectedLanguage,
                     enabledSourceIds = enabledSources,
                     contentType = contentType,
-                    page = page
+                    page = page,
+                    filter = catalogFilter
                 )
                 if (append) {
                     val merged = (items + result.items).distinctBy { it.uniqueKey }
@@ -142,6 +163,7 @@ fun CatalogScreen(
                     query = submittedQuery,
                     language = selectedLanguage,
                     enabledSources = enabledSources,
+                    filter = catalogFilter,
                     items = items,
                     sourceErrors = sourceErrors,
                     page = currentPage
@@ -153,7 +175,7 @@ fun CatalogScreen(
         }
     }
 
-    LaunchedEffect(enabledSources, selectedLanguage, submittedQuery, offlineOnly, contentType) {
+    LaunchedEffect(enabledSources, selectedLanguage, submittedQuery, catalogFilter, offlineOnly, contentType) {
         if (offlineOnly) {
             activeLoadJob?.cancel()
             items = emptyList()
@@ -162,7 +184,7 @@ fun CatalogScreen(
             isLoadingMore = false
             return@LaunchedEffect
         }
-        val cached = repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources)
+        val cached = repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources, catalogFilter)
         if (cached != null && cached.query == submittedQuery && cached.items.isNotEmpty()) {
             items = cached.items
             sourceErrors = cached.sourceErrors
@@ -177,9 +199,9 @@ fun CatalogScreen(
 
     val titleText = if (contentType == ContentType.MANGA) "Каталог манги" else "Каталог ранобэ"
     val searchPlaceholder = if (contentType == ContentType.MANGA) {
-        "Поиск манги (RU / EN)..."
+        "Поиск манги"
     } else {
-        "Поиск ранобэ (RU / EN)..."
+        "Поиск ранобэ"
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -215,48 +237,69 @@ fun CatalogScreen(
             }
         )
 
-        // Compact single-line search bar (36dp)
-        CompactSearchBar(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = searchPlaceholder,
-            onSearch = {
-                val trimmed = query.trim()
-                if (trimmed == submittedQuery) {
-                    repository.clearCatalogCache(contentType)
-                    load(page = 1, append = false)
-                } else {
-                    submittedQuery = trimmed
-                }
-            },
-            onClear = {
-                query = ""
-                submittedQuery = ""
-                repository.clearCatalogCache(contentType)
-            },
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-        )
-
-        // Compact language row (28dp)
+        // Compact single-line search bar + Filter/Settings button on the right
         Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp)
         ) {
-            MangaLanguage.entries.forEach { lang ->
-                CompactChip(
-                    label = lang.labelRu,
-                    selected = selectedLanguage == lang,
-                    onClick = {
-                        if (contentType == ContentType.MANGA) {
-                            repository.preferences.setLanguage(lang)
-                        } else {
-                            repository.preferences.setRanobeLanguage(lang)
-                        }
+            CompactSearchBar(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = searchPlaceholder,
+                onSearch = {
+                    val trimmed = query.trim()
+                    if (trimmed == submittedQuery) {
+                        repository.clearCatalogCache(contentType)
+                        load(page = 1, append = false)
+                    } else {
+                        submittedQuery = trimmed
                     }
-                )
+                },
+                onClear = {
+                    query = ""
+                    submittedQuery = ""
+                    repository.clearCatalogCache(contentType)
+                },
+                modifier = Modifier.weight(1f)
+            )
+
+            val filterActive = !catalogFilter.isEmpty
+            Surface(
+                color = if (filterActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (filterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showFilterSheet = true }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = if (filterActive) 9.dp else 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = "Фильтры каталога",
+                        tint = if (filterActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (filterActive) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "${catalogFilter.activeCount}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
 
@@ -398,6 +441,7 @@ fun CatalogScreen(
                                     query = submittedQuery,
                                     language = selectedLanguage,
                                     enabledSources = enabledSources,
+                                    filter = catalogFilter,
                                     items = items,
                                     sourceErrors = sourceErrors,
                                     page = currentPage
@@ -458,5 +502,147 @@ fun CatalogScreen(
             onToggle = { id, checked -> repository.preferences.setSourceEnabled(id, checked) },
             onDismiss = { showSourcesSheet = false }
         )
+    }
+
+    if (showFilterSheet) {
+        var draftTypes by remember(showFilterSheet) { mutableStateOf(catalogFilter.types) }
+        var draftGenres by remember(showFilterSheet) { mutableStateOf(catalogFilter.genres) }
+        val safeBottom = LocalSystemBarSafeInsets.current.bottom
+
+        ModalBottomSheet(
+            onDismissRequest = { showFilterSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = safeBottom + 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Настройки и фильтры", style = MaterialTheme.typography.titleMedium)
+                    if (draftTypes.isNotEmpty() || draftGenres.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                draftTypes = emptySet()
+                                draftGenres = emptySet()
+                            }
+                        ) {
+                            Text("Сбросить", fontSize = 12.5.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 390.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (contentType == ContentType.MANGA) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Тип манги", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MangaTypeFilter.entries.forEach { type ->
+                                    val selected = type in draftTypes
+                                    CompactChip(
+                                        label = type.labelRu,
+                                        selected = selected,
+                                        onClick = {
+                                            draftTypes = if (selected) draftTypes - type else draftTypes + type
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Жанры", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MangaGenreFilter.entries.forEach { genre ->
+                                val selected = genre in draftGenres
+                                CompactChip(
+                                    label = genre.labelRu,
+                                    selected = selected,
+                                    onClick = {
+                                        draftGenres = if (selected) draftGenres - genre else draftGenres + genre
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Язык сайтов", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MangaLanguage.entries.forEach { lang ->
+                                CompactChip(
+                                    label = lang.labelRu,
+                                    selected = selectedLanguage == lang,
+                                    onClick = {
+                                        if (contentType == ContentType.MANGA) {
+                                            repository.preferences.setLanguage(lang)
+                                        } else {
+                                            repository.preferences.setRanobeLanguage(lang)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            draftTypes = emptySet()
+                            draftGenres = emptySet()
+                            catalogFilter = CatalogFilter()
+                            repository.clearCatalogCache(contentType)
+                            showFilterSheet = false
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Сбросить", fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = {
+                            val nextFilter = CatalogFilter(types = draftTypes, genres = draftGenres)
+                            val changed = nextFilter != catalogFilter
+                            catalogFilter = nextFilter
+                            showFilterSheet = false
+                            if (!changed) {
+                                repository.clearCatalogCache(contentType)
+                                load(page = 1, append = false)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Применить", fontSize = 13.sp)
+                    }
+                }
+            }
+        }
     }
 }

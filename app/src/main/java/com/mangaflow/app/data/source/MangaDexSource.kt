@@ -2,11 +2,14 @@ package com.mangaflow.app.data.source
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
 import okhttp3.OkHttpClient
@@ -42,16 +45,74 @@ class MangaDexSource(
         MangaLanguage.ALL -> "availableTranslatedLanguage[]=ru&availableTranslatedLanguage[]=en"
     }
 
-    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+    private fun buildFilterParams(filter: CatalogFilter): String {
+        if (filter.isEmpty) return ""
+        val sb = StringBuilder()
+        filter.types.forEach { t ->
+            when (t) {
+                MangaTypeFilter.MANGA -> sb.append("&originalLanguage[]=ja")
+                MangaTypeFilter.MANHWA -> sb.append("&originalLanguage[]=ko")
+                MangaTypeFilter.MANHUA -> sb.append("&originalLanguage[]=zh&originalLanguage[]=zh-hk")
+                MangaTypeFilter.COMICS, MangaTypeFilter.OEL -> sb.append("&originalLanguage[]=en")
+                MangaTypeFilter.RUMANGA -> sb.append("&originalLanguage[]=ru")
+            }
+        }
+        filter.genres.forEach { g ->
+            val tagId = when (g) {
+                MangaGenreFilter.ACTION -> "391b0423-d847-456f-aff0-8b0cfc03066b"
+                MangaGenreFilter.FANTASY -> "cdc58593-87dd-415e-bbc0-2ec27bf404cc"
+                MangaGenreFilter.ADVENTURE -> "87cc87cd-a395-47af-b27a-93258283bbc6"
+                MangaGenreFilter.ROMANCE -> "423e2eae-a7a2-4a8b-ac03-a8351462d71d"
+                MangaGenreFilter.COMEDY -> "4d32cc48-9f00-4cca-9b5a-a839f0764984"
+                MangaGenreFilter.DRAMA -> "b9af3a63-f058-46de-a9a0-e0c13906197a"
+                MangaGenreFilter.MARTIAL_ARTS -> "799c202e-7daa-44eb-9cf7-8a3c0441531e"
+                MangaGenreFilter.ISEKAI -> "ace04997-f6bd-436e-b261-779182193d3d"
+                MangaGenreFilter.SCHOOL -> "caaa44eb-cd40-4177-b930-79d3ef2afe87"
+                MangaGenreFilter.SLICE_OF_LIFE -> "e5301a23-ebd9-49dd-a0cb-2add944c7fe9"
+                MangaGenreFilter.PSYCHOLOGY -> "3b60b75c-a2d7-4860-ab56-05f391bb889c"
+                MangaGenreFilter.DETECTIVE, MangaGenreFilter.MYSTERY -> "ee968100-4191-4968-93d3-f82d72be7e46"
+                MangaGenreFilter.THRILLER -> "07251805-a27e-4d59-b488-f0bfbec15168"
+                MangaGenreFilter.HORROR -> "cdad7e68-1419-41dd-bdce-27753074a640"
+                MangaGenreFilter.SCIFI -> "256c8bd9-4904-4360-bf4f-508a76d67183"
+                MangaGenreFilter.SUPERNATURAL -> "eabc5b4c-6aff-42f3-b657-3e90cbd00b75"
+                MangaGenreFilter.HISTORY -> "33771934-028e-4cb3-8744-691e866a923e"
+                MangaGenreFilter.SPORT -> "69964a64-2f90-4d33-beeb-f3ed2875eb4c"
+                MangaGenreFilter.HAREM -> "aafb99c1-7f60-43fa-b75f-fc9502ce29c7"
+                MangaGenreFilter.TRAGEDY -> "f8f62932-27da-4fe4-8ee1-6779a8c5edba"
+                else -> null
+            }
+            if (tagId != null) sb.append("&includedTags[]=").append(tagId)
+        }
+        return sb.toString()
+    }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> =
+        getPopular(language, page, CatalogFilter())
+
+    override suspend fun getPopular(
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         val offset = (page - 1) * 20
-        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive"
+        val extra = buildFilterParams(filter)
+        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive$extra"
         return parseMangaList(client.getString(url, headers), language)
     }
 
-    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> =
+        search(query, language, page, CatalogFilter())
+
+    override suspend fun search(
+        query: String,
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         val offset = (page - 1) * 20
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = "$apiBase/manga?limit=20&offset=$offset&title=$encoded&${langParams(language)}&includes[]=cover_art&order[relevance]=desc&contentRating[]=safe&contentRating[]=suggestive"
+        val extra = buildFilterParams(filter)
+        val url = "$apiBase/manga?limit=20&offset=$offset&title=$encoded&${langParams(language)}&includes[]=cover_art&order[relevance]=desc&contentRating[]=safe&contentRating[]=suggestive$extra"
         return parseMangaList(client.getString(url, headers), language)
     }
 

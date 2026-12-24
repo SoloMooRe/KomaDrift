@@ -2,12 +2,15 @@ package com.mangaflow.app.data.source
 
 import com.google.gson.JsonElement
 import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
 import okhttp3.OkHttpClient
@@ -85,16 +88,81 @@ class SocialLibSource(
             ?: fallbackImageServer
     }
 
-    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+    private fun buildFilterParams(filter: CatalogFilter): String {
+        if (filter.isEmpty) return ""
+        val sb = StringBuilder()
+        filter.types.forEach { t ->
+            val id = when (t) {
+                MangaTypeFilter.MANGA -> 1
+                MangaTypeFilter.OEL -> 4
+                MangaTypeFilter.MANHWA -> 5
+                MangaTypeFilter.MANHUA -> 6
+                MangaTypeFilter.RUMANGA -> 8
+                MangaTypeFilter.COMICS -> 9
+            }
+            sb.append("&types[]=").append(id)
+        }
+        filter.genres.forEach { g ->
+            val id = when (g) {
+                MangaGenreFilter.ACTION -> 34
+                MangaGenreFilter.FANTASY -> 69
+                MangaGenreFilter.ADVENTURE -> 54
+                MangaGenreFilter.ROMANCE -> 56
+                MangaGenreFilter.COMEDY -> 47
+                MangaGenreFilter.DRAMA -> 43
+                MangaGenreFilter.MARTIAL_ARTS -> 35
+                MangaGenreFilter.ISEKAI -> 79
+                MangaGenreFilter.SCHOOL -> 70
+                MangaGenreFilter.SLICE_OF_LIFE -> 52
+                MangaGenreFilter.SHONEN -> 61
+                MangaGenreFilter.SEINEN -> 64
+                MangaGenreFilter.SHOJO -> 59
+                MangaGenreFilter.JOSEI -> 41
+                MangaGenreFilter.PSYCHOLOGY -> 55
+                MangaGenreFilter.DETECTIVE -> 40
+                MangaGenreFilter.THRILLER -> 66
+                MangaGenreFilter.HORROR -> 67
+                MangaGenreFilter.MYSTERY -> 50
+                MangaGenreFilter.SCIFI -> 68
+                MangaGenreFilter.SUPERNATURAL -> 58
+                MangaGenreFilter.HISTORY -> 45
+                MangaGenreFilter.SPORT -> 63
+                MangaGenreFilter.HAREM -> 37
+                MangaGenreFilter.ECCHI -> 72
+                MangaGenreFilter.TRAGEDY -> 65
+            }
+            sb.append("&genres[]=").append(id)
+        }
+        return sb.toString()
+    }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> =
+        getPopular(language, page, CatalogFilter())
+
+    override suspend fun getPopular(
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=views", apiHeaders)
+        val extra = buildFilterParams(filter)
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=views$extra", apiHeaders)
         return parseList(raw)
     }
 
-    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> =
+        search(query, language, page, CatalogFilter())
+
+    override suspend fun search(
+        query: String,
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&q=$encoded&page=$page", apiHeaders)
+        val extra = buildFilterParams(filter)
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&q=$encoded&page=$page$extra", apiHeaders)
         return parseList(raw)
     }
 

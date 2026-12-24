@@ -1,11 +1,14 @@
 package com.mangaflow.app.data.source
 
 import com.google.gson.JsonParser
+import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
 import okhttp3.OkHttpClient
@@ -57,28 +60,93 @@ class GroupLeSource(
         throw lastErr ?: IllegalStateException("Сайт ${info.name} недоступен")
     }
 
-    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
+    private fun buildFilterParams(filter: CatalogFilter): String {
+        if (filter.isEmpty) return ""
+        val sb = StringBuilder()
+        filter.types.forEach { t ->
+            val id = when (t) {
+                MangaTypeFilter.MANGA -> 9451
+                MangaTypeFilter.MANHWA -> 3001
+                MangaTypeFilter.MANHUA -> 3002
+                MangaTypeFilter.COMICS -> 3515
+                MangaTypeFilter.OEL -> 9577
+                MangaTypeFilter.RUMANGA -> 9577
+            }
+            sb.append("&elements=").append(id)
+        }
+        filter.genres.forEach { g ->
+            val id = when (g) {
+                MangaGenreFilter.ACTION -> 2155
+                MangaGenreFilter.MARTIAL_ARTS -> 2143
+                MangaGenreFilter.HAREM -> 2142
+                MangaGenreFilter.DETECTIVE -> 2152
+                MangaGenreFilter.JOSEI -> 2158
+                MangaGenreFilter.DRAMA -> 2118
+                MangaGenreFilter.HISTORY -> 2119
+                MangaGenreFilter.ISEKAI -> 9450
+                MangaGenreFilter.COMEDY -> 2136
+                MangaGenreFilter.MYSTERY -> 10292
+                MangaGenreFilter.SCIFI -> 2133
+                MangaGenreFilter.SLICE_OF_LIFE -> 2135
+                MangaGenreFilter.ADVENTURE -> 2130
+                MangaGenreFilter.PSYCHOLOGY -> 2144
+                MangaGenreFilter.ROMANCE -> 2121
+                MangaGenreFilter.SUPERNATURAL -> 2159
+                MangaGenreFilter.SHOJO -> 2122
+                MangaGenreFilter.SHONEN -> 2134
+                MangaGenreFilter.SPORT -> 2129
+                MangaGenreFilter.SEINEN -> 2138
+                MangaGenreFilter.TRAGEDY -> 2153
+                MangaGenreFilter.THRILLER -> 2150
+                MangaGenreFilter.HORROR -> 2125
+                MangaGenreFilter.FANTASY -> 2131
+                MangaGenreFilter.SCHOOL -> 2127
+                MangaGenreFilter.ECCHI -> 2149
+            }
+            sb.append("&elements=").append(id)
+        }
+        return sb.toString()
+    }
+
+    override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> =
+        getPopular(language, page, CatalogFilter())
+
+    override suspend fun getPopular(
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
         val offset = ((page - 1).coerceAtLeast(0)) * 50
+        val extra = buildFilterParams(filter)
         try {
-            val raw = getWithMirrorFallback("/api/catalog/search?sortType=POPULARITY&offset=$offset")
+            val raw = getWithMirrorFallback("/api/catalog/search?sortType=POPULARITY&offset=$offset$extra")
             val parsed = parseCatalogApi(raw)
-            if (parsed.isNotEmpty()) return parsed
+            if (parsed.isNotEmpty() || !filter.isEmpty) return parsed
         } catch (_: Exception) {
         }
-        if (page > 1) return emptyList()
+        if (page > 1 || !filter.isEmpty) return emptyList()
         val html = getWithMirrorFallback("/")
         return parseCards(html)
     }
 
-    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> {
+    override suspend fun search(query: String, language: MangaLanguage, page: Int): List<MangaItem> =
+        search(query, language, page, CatalogFilter())
+
+    override suspend fun search(
+        query: String,
+        language: MangaLanguage,
+        page: Int,
+        filter: CatalogFilter
+    ): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val offset = ((page - 1).coerceAtLeast(0)) * 50
+        val extra = buildFilterParams(filter)
         try {
-            val raw = getWithMirrorFallback("/api/catalog/search?q=$encoded&offset=$offset")
+            val raw = getWithMirrorFallback("/api/catalog/search?q=$encoded&offset=$offset$extra")
             val parsed = parseCatalogApi(raw)
-            if (parsed.isNotEmpty()) return parsed
+            if (parsed.isNotEmpty() || !filter.isEmpty) return parsed
         } catch (_: Exception) {
         }
         if (page > 1) return emptyList()

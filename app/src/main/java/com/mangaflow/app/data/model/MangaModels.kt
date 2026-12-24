@@ -16,6 +16,52 @@ enum class MangaLanguage(val code: String, val labelRu: String, val badge: Strin
     EN("en", "English", "EN")
 }
 
+enum class MangaTypeFilter(val key: String, val labelRu: String) {
+    MANGA("manga", "Манга"),
+    MANHWA("manhwa", "Манхва"),
+    MANHUA("manhua", "Маньхуа"),
+    COMICS("comics", "Комикс"),
+    OEL("oel", "OEL-манга"),
+    RUMANGA("rumanga", "Руманга")
+}
+
+enum class MangaGenreFilter(val key: String, val labelRu: String) {
+    ACTION("action", "Экшен"),
+    FANTASY("fantasy", "Фэнтези"),
+    ADVENTURE("adventure", "Приключения"),
+    ROMANCE("romance", "Романтика"),
+    COMEDY("comedy", "Комедия"),
+    DRAMA("drama", "Драма"),
+    MARTIAL_ARTS("martial_arts", "Боевые искусства"),
+    ISEKAI("isekai", "Исекай"),
+    SCHOOL("school", "Школа"),
+    SLICE_OF_LIFE("slice_of_life", "Повседневность"),
+    SHONEN("shonen", "Сёнэн"),
+    SEINEN("seinen", "Сэйнэн"),
+    SHOJO("shojo", "Сёдзё"),
+    JOSEI("josei", "Дзёсэй"),
+    PSYCHOLOGY("psychology", "Психология"),
+    DETECTIVE("detective", "Детектив"),
+    THRILLER("thriller", "Триллер"),
+    HORROR("horror", "Ужасы"),
+    MYSTERY("mystery", "Мистика"),
+    SCIFI("scifi", "Фантастика"),
+    SUPERNATURAL("supernatural", "Сверхъестественное"),
+    HISTORY("history", "История"),
+    SPORT("sport", "Спорт"),
+    HAREM("harem", "Гарем"),
+    ECCHI("ecchi", "Этти"),
+    TRAGEDY("tragedy", "Трагедия")
+}
+
+data class CatalogFilter(
+    val types: Set<MangaTypeFilter> = emptySet(),
+    val genres: Set<MangaGenreFilter> = emptySet()
+) {
+    val isEmpty: Boolean get() = types.isEmpty() && genres.isEmpty()
+    val activeCount: Int get() = types.size + genres.size
+}
+
 enum class LibraryCategory(val key: String, val labelRu: String) {
     READING("reading", "Читаю"),
     PLANNED("planned", "В планах"),
