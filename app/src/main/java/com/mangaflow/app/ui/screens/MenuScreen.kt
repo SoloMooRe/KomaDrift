@@ -230,7 +230,7 @@ fun MenuScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Выбор сайтов (галочки)",
+                                text = "Выбор сайтов",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

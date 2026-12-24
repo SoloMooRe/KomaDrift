@@ -53,6 +53,7 @@ import com.mangaflow.app.data.model.SourceInfo
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 
@@ -73,6 +74,7 @@ fun AccountsScreen(
     var loginToken by remember { mutableStateOf("") }
     var loginError by remember { mutableStateOf<String?>(null) }
     var loginBusy by remember { mutableStateOf(false) }
+    val safeBottom = LocalSystemBarSafeInsets.current.bottom
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactTopBar(
@@ -85,11 +87,9 @@ fun AccountsScreen(
         )
 
         LazyColumn(
-            contentPadding = PaddingValues(10.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 10.dp + safeBottom),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
+            modifier = Modifier.fillMaxSize()
         ) {
             item {
                 Text(

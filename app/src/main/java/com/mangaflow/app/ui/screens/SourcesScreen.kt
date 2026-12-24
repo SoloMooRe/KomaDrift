@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +40,7 @@ import com.mangaflow.app.data.model.SourceInfo
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 
 @Composable
 fun SourcesScreen(
@@ -50,10 +50,11 @@ fun SourcesScreen(
     val enabledSources by repository.preferences.enabledSources.collectAsState()
     val mangaSources = remember { repository.sourceRegistry.getInfoByType(ContentType.MANGA) }
     val ranobeSources = remember { repository.sourceRegistry.getInfoByType(ContentType.RANOBE) }
+    val safeBottom = LocalSystemBarSafeInsets.current.bottom
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactTopBar(
-            title = "Выбор сайтов (галочки)",
+            title = "Выбор сайтов",
             leading = {
                 IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", modifier = Modifier.size(20.dp))
@@ -62,11 +63,9 @@ fun SourcesScreen(
         )
 
         LazyColumn(
-            contentPadding = PaddingValues(10.dp),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 10.dp + safeBottom),
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
+            modifier = Modifier.fillMaxSize()
         ) {
             item {
                 Text(

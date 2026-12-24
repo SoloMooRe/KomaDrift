@@ -29,9 +29,10 @@ enum class LibraryCategory(val key: String, val labelRu: String) {
 }
 
 enum class ReaderMode(val key: String, val labelRu: String) {
-    WEBTOON("webtoon", "Вебтун (лента)"),
+    WEBTOON("webtoon", "Сверху вниз (вебтун)"),
+    BOTTOM_TO_TOP("btt", "Снизу вверх"),
     LTR("ltr", "Слева направо"),
-    RTL("rtl", "Справа налево (манга)");
+    RTL("rtl", "Справа налево");
 
     companion object {
         fun fromKey(key: String?): ReaderMode =

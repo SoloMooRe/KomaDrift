@@ -3,49 +3,61 @@ package com.mangaflow.app.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
-import androidx.compose.material.icons.automirrored.rounded.NavigateNext
-import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,20 +73,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.mangaflow.app.data.model.ChapterContent
@@ -84,6 +97,8 @@ import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.ReaderMode
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactChip
+import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 import java.io.File
@@ -94,6 +109,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     mangaKey: String,
@@ -101,51 +117,72 @@ fun ReaderScreen(
     repository: MangaRepository,
     onBack: () -> Unit
 ) {
-    val defaultMode by repository.preferences.readerMode.collectAsState()
+    // All reader settings come straight from AppPreferences — persisted across chapters & titles!
+    val readerMode by repository.preferences.readerMode.collectAsState()
+    val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
+    val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
+    val appDarkTheme by repository.preferences.darkTheme.collectAsState()
+    val libraryEntity by repository.observeLibraryManga(mangaKey).collectAsState(initial = null)
+    val progressList by repository.observeProgressForManga(mangaKey).collectAsState(initial = emptyList())
+
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val activity = LocalContext.current.findActivity()
+    val safeInsets = LocalSystemBarSafeInsets.current
 
-    var chapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
+    var rawChapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
     var currentChapterId by remember { mutableStateOf(initialChapterId) }
     var currentChapter by remember { mutableStateOf<ChapterItem?>(null) }
     var content by remember { mutableStateOf<ChapterContent?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    var readerMode by remember(defaultMode) { mutableStateOf(defaultMode) }
-    // Start in clean immersive full-screen mode; tap toggles HUD + system bars together
-    var showHud by remember { mutableStateOf(false) }
-    var showModeMenu by remember { mutableStateOf(false) }
+    // Bottom menu opens on tap and automatically hides on scroll! Top bar stays visible cleanly below status bar.
+    var showBottomMenu by remember { mutableStateOf(true) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
 
-    // True full-screen immersive control: hide status bar & nav bar when HUD is closed!
-    DisposableEffect(showHud, activity, view) {
+    val mangaTitle = libraryEntity?.title
+        ?: repository.getCachedManga(mangaKey)?.title
+        ?: "Читалка"
+
+    val readChapterIds = remember(progressList) {
+        progressList.filter { it.isRead }.map { it.chapterId }.toSet()
+    }
+
+    // Apply reader-only brightness & status bar icon theme; restore system brightness cleanly on exit!
+    DisposableEffect(readerBrightness, readerDarkTheme, activity, view) {
         val window = activity?.window
         if (window != null) {
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (showHud) {
-                controller.show(WindowInsetsCompat.Type.systemBars())
-                controller.isAppearanceLightStatusBars = false
-                controller.isAppearanceLightNavigationBars = false
+            val lp = window.attributes
+            lp.screenBrightness = if (readerBrightness < 0f) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             } else {
-                controller.hide(WindowInsetsCompat.Type.systemBars())
+                readerBrightness.coerceIn(0.05f, 1.0f)
             }
+            window.attributes = lp
+
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !readerDarkTheme
+            controller.isAppearanceLightNavigationBars = !readerDarkTheme
         }
         onDispose {}
     }
 
-    // Always restore system bars cleanly when leaving the reader
     DisposableEffect(Unit) {
         onDispose {
             val window = activity?.window
             if (window != null) {
+                val lp = window.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = !appDarkTheme
+                controller.isAppearanceLightNavigationBars = !appDarkTheme
             }
         }
     }
@@ -154,16 +191,16 @@ fun ReaderScreen(
         isLoading = true
         errorMsg = null
         try {
-            if (chapters.isEmpty()) {
+            if (rawChapters.isEmpty()) {
                 val lang = repository.preferences.selectedLanguage.value
                 val d = repository.getMangaDetails(mangaKey, lang)
-                chapters = d.chapters
+                rawChapters = d.chapters
             }
-            val target = chapters.firstOrNull { it.id == currentChapterId }
+            val target = rawChapters.firstOrNull { it.id == currentChapterId }
                 ?: throw IllegalStateException("Глава не найдена")
             currentChapter = target
 
-            // Auto-add title to "Читаю" and record last opened chapter!
+            // Auto-add to "Читаю" and save last opened chapter
             repository.markChapterOpened(mangaKey, target)
 
             val loaded = repository.getChapterContent(target)
@@ -182,21 +219,27 @@ fun ReaderScreen(
         }
     }
 
-    // Filter sibling chapters to same translator if current chapter belongs to one (avoids jumping between translators!)
-    val sameTranslatorChapters = remember(chapters, currentChapter) {
+    // Sort chapters ascending (from Chapter 1) and keep same translator when navigating chapters
+    val sortedChapters = remember(rawChapters, currentChapter) {
         val curScan = currentChapter?.scanlator.orEmpty()
-        if (curScan.isNotBlank()) {
-            val matching = chapters.filter { it.scanlator == curScan }
-            if (matching.size > 1) matching else chapters
+        val scoped = if (curScan.isNotBlank()) {
+            val same = rawChapters.filter { it.scanlator == curScan }
+            if (same.size > 1) same else rawChapters
         } else {
-            chapters
+            rawChapters
         }
+        scoped.sortedWith(
+            compareBy<ChapterItem>(
+                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
+                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
+            )
+        )
     }
 
-    val currentIdxInList = sameTranslatorChapters.indexOfFirst { it.id == currentChapterId }
-    val nextChapter: ChapterItem? = if (currentIdxInList > 0) sameTranslatorChapters[currentIdxInList - 1] else null
-    val prevChapter: ChapterItem? =
-        if (currentIdxInList in 0 until sameTranslatorChapters.lastIndex) sameTranslatorChapters[currentIdxInList + 1] else null
+    val currentIdxInList = sortedChapters.indexOfFirst { it.id == currentChapterId }
+    val prevChapter: ChapterItem? = if (currentIdxInList > 0) sortedChapters[currentIdxInList - 1] else null
+    val nextChapter: ChapterItem? =
+        if (currentIdxInList in 0 until sortedChapters.lastIndex) sortedChapters[currentIdxInList + 1] else null
 
     fun switchToChapter(target: ChapterItem, markCurrentFinished: Boolean) {
         scope.launch {
@@ -225,26 +268,36 @@ fun ReaderScreen(
         null -> 0
     }
 
-    val bgColor = when {
-        !isNovel -> Color.Black
-        novelTheme == NovelTheme.DARK -> Color(0xFF101218)
-        novelTheme == NovelTheme.SEPIA -> Color(0xFFF3E8D2)
-        else -> Color(0xFFFAFAFC)
+    val readerBgColor = when {
+        isNovel && novelTheme == NovelTheme.SEPIA -> Color(0xFFF3E8D2)
+        readerDarkTheme -> Color(0xFF0E1015)
+        else -> Color(0xFFF7F8FC)
     }
-    val textColor = when {
-        novelTheme == NovelTheme.DARK -> Color(0xFFE6E8EE)
+    val barBgColor = if (readerDarkTheme) Color(0xF0141720) else Color(0xF2FFFFFF)
+    val barContentColor = if (readerDarkTheme) Color(0xFFF2F4FA) else Color(0xFF141720)
+    val barSubtleColor = if (readerDarkTheme) Color(0xFFA2AABF) else Color(0xFF5A6275)
+    val novelTextColor = when {
         novelTheme == NovelTheme.SEPIA -> Color(0xFF3A2D1D)
+        readerDarkTheme -> Color(0xFFE6E8EE)
         else -> Color(0xFF181B22)
     }
 
     val listState = rememberLazyListState()
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
+    val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
+
+    // Auto-close bottom menu immediately when user starts scrolling/swiping pages!
+    LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress) {
+        if ((listState.isScrollInProgress || pagerState.isScrollInProgress) && showBottomMenu) {
+            showBottomMenu = false
+        }
+    }
 
     LaunchedEffect(content, readerMode) {
         if (totalCount > 0) {
             val safe = currentPageIndex.coerceIn(0, totalCount - 1)
-            if (isNovel || readerMode == ReaderMode.WEBTOON) {
+            if (isVerticalMode) {
                 listState.scrollToItem(safe)
             } else {
                 pagerState.scrollToPage(safe)
@@ -253,7 +306,7 @@ fun ReaderScreen(
     }
 
     LaunchedEffect(listState, content, currentChapter, readerMode) {
-        if ((isNovel || readerMode == ReaderMode.WEBTOON) && totalCount > 0 && currentChapter != null) {
+        if (isVerticalMode && totalCount > 0 && currentChapter != null) {
             snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
                 val clamped = idx.coerceIn(0, totalCount - 1)
                 currentPageIndex = clamped
@@ -263,7 +316,7 @@ fun ReaderScreen(
     }
 
     LaunchedEffect(pagerState, content, currentChapter, readerMode) {
-        if (!isNovel && readerMode != ReaderMode.WEBTOON && pagesList.isNotEmpty() && currentChapter != null) {
+        if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
             snapshotFlow { pagerState.currentPage }.collect { idx ->
                 currentPageIndex = idx
                 repository.saveReadingProgress(mangaKey, currentChapter!!, idx, pagesList.size)
@@ -271,272 +324,211 @@ fun ReaderScreen(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgColor)
+            .background(readerBgColor)
     ) {
-        when {
-            isLoading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
-                        Spacer(Modifier.height(10.dp))
-                        Text("Загрузка главы...", color = Color.White, fontSize = 13.sp)
-                    }
-                }
-            }
-
-            errorMsg != null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(errorMsg!!, color = Color.White, fontSize = 14.sp)
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onBack) { Text("Назад") }
-                    }
-                }
-            }
-
-            content is ChapterContent.NovelText -> {
-                val novel = content as ChapterContent.NovelText
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(top = 36.dp, bottom = 72.dp, start = 18.dp, end = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { showHud = !showHud })
-                        }
-                ) {
-                    item {
-                        Text(
-                            text = novel.title,
-                            fontSize = (novelFontSize + 4).sp,
-                            lineHeight = (novelFontSize + 10).sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
-                    itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
-                        Text(
-                            text = paragraph,
-                            fontSize = novelFontSize.sp,
-                            lineHeight = (novelFontSize * 1.55f).sp,
-                            color = textColor
-                        )
-                    }
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 20.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (nextChapter != null) {
-                                Button(onClick = { switchToChapter(nextChapter, markCurrentFinished = true) }) {
-                                    Text("Следующая глава: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            } else {
-                                Text("Конец доступных глав", color = textColor.copy(alpha = 0.6f))
-                            }
-                        }
-                    }
-                }
-            }
-
-            content is ChapterContent.Pages -> {
-                val pages = (content as ChapterContent.Pages).pages
-                if (readerMode == ReaderMode.WEBTOON) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onTap = { showHud = !showHud })
-                            }
-                    ) {
-                        itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
-                            ReaderPageImage(
-                                page = page,
-                                fillHeight = false,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 28.dp, horizontal = 16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (nextChapter != null) {
-                                    Button(onClick = { switchToChapter(nextChapter, markCurrentFinished = true) }) {
-                                        Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                } else {
-                                    Text("Конец доступных глав", color = Color.Gray)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        reverseLayout = (readerMode == ReaderMode.RTL),
-                        modifier = Modifier.fillMaxSize()
-                    ) { pageIdx ->
-                        ZoomablePage(
-                            page = pages[pageIdx],
-                            onSingleTap = { showHud = !showHud }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Top HUD: Surface spans from very top edge behind status bar (zero manga peeking above!)
-        AnimatedVisibility(
-            visible = showHud,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
+        // PERSISTENT TOP BAR (never hides on tap, always cleanly below status bar & cutout — like screenshot 4!)
+        Surface(
+            color = barBgColor,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.88f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(safeInsets.top))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
                         .height(48.dp)
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", tint = Color.White)
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Назад",
+                            tint = barContentColor
+                        )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Text(
-                            text = currentChapter?.displayTitle ?: "Читалка",
-                            color = Color.White,
+                            text = mangaTitle,
+                            color = barContentColor,
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (isOfflineChapter) {
-                                Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(12.dp))
-                                Text("Оффлайн", color = MintSuccess, fontSize = 11.sp)
-                            }
-                            val scan = currentChapter?.scanlator.orEmpty()
-                            if (scan.isNotBlank()) {
-                                Text(scan, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-
-                    if (isNovel) {
-                        IconButton(
-                            onClick = { repository.preferences.setNovelFontSize(novelFontSize - 1) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Rounded.TextDecrease, contentDescription = "Уменьшить шрифт", tint = Color.White, modifier = Modifier.size(19.dp))
-                        }
-                        Text("$novelFontSize", color = Color.White, fontSize = 12.sp)
-                        IconButton(
-                            onClick = { repository.preferences.setNovelFontSize(novelFontSize + 1) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(Icons.Rounded.TextIncrease, contentDescription = "Увеличить шрифт", tint = Color.White, modifier = Modifier.size(19.dp))
-                        }
-                    } else {
-                        Box {
-                            IconButton(onClick = { showModeMenu = true }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Rounded.AutoStories, contentDescription = "Режим чтения", tint = Color.White)
-                            }
-                            DropdownMenu(
-                                expanded = showModeMenu,
-                                onDismissRequest = { showModeMenu = false }
-                            ) {
-                                ReaderMode.entries.forEach { mode ->
-                                    DropdownMenuItem(
-                                        text = { Text(if (mode == readerMode) "✓ ${mode.labelRu}" else mode.labelRu) },
-                                        onClick = {
-                                            readerMode = mode
-                                            repository.preferences.setReaderMode(mode)
-                                            showModeMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Bottom HUD: Surface spans all the way to bottom edge behind gesture bar (zero manga peeking below!)
-        AnimatedVisibility(
-            visible = showHud && totalCount > 0,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.88f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    if (isNovel) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            NovelTheme.entries.forEach { t ->
-                                CompactChip(
-                                    label = t.labelRu,
-                                    selected = novelTheme == t,
-                                    onClick = { repository.preferences.setNovelTheme(t) },
-                                    modifier = Modifier.padding(horizontal = 3.dp)
+                            Text(
+                                text = currentChapter?.displayTitle ?: "Загрузка...",
+                                color = barSubtleColor,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isOfflineChapter) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = "Оффлайн",
+                                    tint = MintSuccess,
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
                         }
                     }
+                }
+                HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+            }
+        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+        // MAIN READING AREA + OVERLAY BOTTOM BAR
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(10.dp))
+                            Text("Загрузка главы...", color = barSubtleColor, fontSize = 13.sp)
+                        }
+                    }
+                }
+
+                errorMsg != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        IconButton(
-                            enabled = prevChapter != null,
-                            onClick = { prevChapter?.let { switchToChapter(it, markCurrentFinished = false) } },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.NavigateBefore,
-                                contentDescription = "Предыдущая",
-                                tint = if (prevChapter != null) Color.White else Color.Gray
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(errorMsg!!, color = barContentColor, fontSize = 14.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = onBack) { Text("Назад") }
+                        }
+                    }
+                }
+
+                content is ChapterContent.NovelText -> {
+                    val novel = content as ChapterContent.NovelText
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(
+                            top = 18.dp,
+                            bottom = 86.dp + safeInsets.bottom,
+                            start = 18.dp,
+                            end = 18.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(onTap = { showBottomMenu = !showBottomMenu })
+                            }
+                    ) {
+                        item {
+                            Text(
+                                text = novel.title,
+                                fontSize = (novelFontSize + 4).sp,
+                                lineHeight = (novelFontSize + 10).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = novelTextColor,
+                                modifier = Modifier.padding(bottom = 8.dp)
                             )
                         }
+                        itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
+                            Text(
+                                text = paragraph,
+                                fontSize = novelFontSize.sp,
+                                lineHeight = (novelFontSize * 1.55f).sp,
+                                color = novelTextColor
+                            )
+                        }
+                        item {
+                            ChapterEndFooter(
+                                nextChapter = nextChapter,
+                                subtleColor = barSubtleColor,
+                                onNext = { switchToChapter(it, markCurrentFinished = true) }
+                            )
+                        }
+                    }
+                }
 
+                content is ChapterContent.Pages -> {
+                    val pages = (content as ChapterContent.Pages).pages
+                    if (isVerticalMode) {
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
+                            contentPadding = PaddingValues(bottom = safeInsets.bottom),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { showBottomMenu = !showBottomMenu })
+                                }
+                        ) {
+                            itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                                ReaderPageImage(
+                                    page = page,
+                                    fillHeight = false,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            item {
+                                ChapterEndFooter(
+                                    nextChapter = nextChapter,
+                                    subtleColor = barSubtleColor,
+                                    onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                )
+                            }
+                        }
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            reverseLayout = (readerMode == ReaderMode.RTL),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = safeInsets.bottom)
+                        ) { pageIdx ->
+                            ZoomablePage(
+                                page = pages[pageIdx],
+                                onSingleTap = { showBottomMenu = !showBottomMenu }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SLEEK AUTO-HIDING BOTTOM BAR (like screenshot 4: Chapters left, Slim Slider center, Settings right!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBottomMenu && totalCount > 0,
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    // Compact page counter pill floating right above bottom bar
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
                         Text(
                             text = if (isNovel) {
                                 "${((currentPageIndex + 1) * 100 / totalCount.coerceAtLeast(1))}%"
@@ -544,44 +536,400 @@ fun ReaderScreen(
                                 "${currentPageIndex + 1} / $totalCount"
                             },
                             color = Color.White,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                         )
-
-                        IconButton(
-                            enabled = nextChapter != null,
-                            onClick = { nextChapter?.let { switchToChapter(it, markCurrentFinished = true) } },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.NavigateNext,
-                                contentDescription = "Следующая",
-                                tint = if (nextChapter != null) Color.White else Color.Gray
-                            )
-                        }
                     }
 
-                    if (totalCount > 1) {
-                        Slider(
-                            value = currentPageIndex.toFloat(),
-                            onValueChange = { target ->
-                                val idx = target.toInt().coerceIn(0, totalCount - 1)
-                                currentPageIndex = idx
-                                scope.launch {
-                                    if (isNovel || readerMode == ReaderMode.WEBTOON) {
-                                        listState.scrollToItem(idx)
-                                    } else {
-                                        pagerState.scrollToPage(idx)
-                                    }
+                    Surface(
+                        color = barBgColor,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(color = barSubtleColor.copy(alpha = 0.16f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // LEFT: Chapters list button
+                                IconButton(
+                                    onClick = { showChaptersSheet = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                        contentDescription = "Список глав",
+                                        tint = barContentColor,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                            },
-                            valueRange = 0f..(totalCount - 1).toFloat(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(28.dp)
-                        )
+
+                                // CENTER: Sleek slim custom page slider
+                                SlimReaderSlider(
+                                    value = currentPageIndex,
+                                    maxIndex = (totalCount - 1).coerceAtLeast(0),
+                                    activeColor = MaterialTheme.colorScheme.primary,
+                                    inactiveColor = barSubtleColor.copy(alpha = 0.35f),
+                                    onValueChange = { idx ->
+                                        currentPageIndex = idx
+                                        scope.launch {
+                                            if (isVerticalMode) {
+                                                listState.scrollToItem(idx)
+                                            } else {
+                                                pagerState.scrollToPage(idx)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 10.dp)
+                                )
+
+                                // RIGHT: Settings button (moved from top bar!)
+                                IconButton(
+                                    onClick = { showSettingsSheet = true },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Настройки ридера",
+                                        tint = barContentColor,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(safeInsets.bottom))
+                        }
                     }
                 }
             }
+        }
+    }
+
+    // CHAPTERS PICKER SHEET (left bottom icon)
+    if (showChaptersSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showChaptersSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = safeInsets.bottom + 12.dp)
+            ) {
+                Text(
+                    text = "Главы (${sortedChapters.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                HorizontalDivider()
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(sortedChapters, key = { it.uniqueKey }) { ch ->
+                        val isCurrent = ch.id == currentChapterId
+                        val isRead = ch.id in readChapterIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    showChaptersSheet = false
+                                    if (!isCurrent) switchToChapter(ch, markCurrentFinished = false)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isRead) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Прочитано",
+                                    tint = MintSuccess,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .padding(end = 6.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ch.displayTitle,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isRead) {
+                                    Text("Прочитано", fontSize = 11.sp, color = MintSuccess)
+                                }
+                            }
+                            if (isCurrent) {
+                                SmallBadge(
+                                    text = "Текущая",
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = Color.White
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    }
+                }
+            }
+        }
+    }
+
+    // READER SETTINGS SHEET (right bottom gear icon — ALL persisted in AppPreferences!)
+    if (showSettingsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = safeInsets.bottom + 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("Настройки ридера", style = MaterialTheme.typography.titleMedium)
+
+                // 1. Reading Mode (all 4 directions persisted!)
+                if (!isNovel) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Режим чтения", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReaderMode.entries.forEach { mode ->
+                                CompactChip(
+                                    label = mode.labelRu,
+                                    selected = readerMode == mode,
+                                    onClick = { repository.preferences.setReaderMode(mode) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Размер шрифта", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { repository.preferences.setNovelFontSize(novelFontSize - 1) }) {
+                                Icon(Icons.Rounded.TextDecrease, contentDescription = "Меньше")
+                            }
+                            Text("$novelFontSize", fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { repository.preferences.setNovelFontSize(novelFontSize + 1) }) {
+                                Icon(Icons.Rounded.TextIncrease, contentDescription = "Больше")
+                            }
+                        }
+                    }
+                }
+
+                // 2. Reader Theme (Light / Dark, plus Sepia for Ranobe)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CompactChip(
+                            label = "Тёмная",
+                            selected = readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                            onClick = {
+                                repository.preferences.setReaderDarkTheme(true)
+                                if (isNovel) repository.preferences.setNovelTheme(NovelTheme.DARK)
+                            }
+                        )
+                        CompactChip(
+                            label = "Светлая",
+                            selected = !readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                            onClick = {
+                                repository.preferences.setReaderDarkTheme(false)
+                                if (isNovel) repository.preferences.setNovelTheme(NovelTheme.LIGHT)
+                            }
+                        )
+                        if (isNovel) {
+                            CompactChip(
+                                label = "Сепия",
+                                selected = novelTheme == NovelTheme.SEPIA,
+                                onClick = {
+                                    repository.preferences.setReaderDarkTheme(false)
+                                    repository.preferences.setNovelTheme(NovelTheme.SEPIA)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 3. Reader-only Brightness (saved independently, never affects rest of app!)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val customBrightnessEnabled = readerBrightness >= 0f
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Brightness6, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column {
+                                Text("Яркость только в ридере", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (customBrightnessEnabled) "${(readerBrightness * 100).toInt()}%" else "Как в системе",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = customBrightnessEnabled,
+                            onCheckedChange = { enabled ->
+                                repository.preferences.setReaderBrightness(if (enabled) 0.5f else -1f)
+                            }
+                        )
+                    }
+
+                    if (customBrightnessEnabled) {
+                        SlimReaderSlider(
+                            value = (readerBrightness * 100).toInt().coerceIn(5, 100),
+                            minVal = 5,
+                            maxIndex = 100,
+                            activeColor = MaterialTheme.colorScheme.primary,
+                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                            onValueChange = { pct ->
+                                repository.preferences.setReaderBrightness(pct / 100f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // 4. Quick chapter jump buttons inside settings sheet
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = prevChapter != null,
+                        onClick = {
+                            showSettingsSheet = false
+                            prevChapter?.let { switchToChapter(it, markCurrentFinished = false) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Пред. глава", fontSize = 12.5.sp)
+                    }
+                    Button(
+                        enabled = nextChapter != null,
+                        onClick = {
+                            showSettingsSheet = false
+                            nextChapter?.let { switchToChapter(it, markCurrentFinished = true) }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("След. глава", fontSize = 12.5.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Sleek, slim custom slider (3dp track + 12dp thumb) matching modern manga reader aesthetics.
+ */
+@Composable
+private fun SlimReaderSlider(
+    value: Int,
+    maxIndex: Int,
+    activeColor: Color,
+    inactiveColor: Color,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    minVal: Int = 0
+) {
+    var widthPx by remember { mutableIntStateOf(1) }
+    val span = (maxIndex - minVal).coerceAtLeast(1)
+    val fraction = ((value - minVal).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+
+    fun updateFromX(x: Float) {
+        val f = (x / widthPx.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val next = (minVal + (f * span).toInt()).coerceIn(minVal, maxIndex)
+        if (next != value) onValueChange(next)
+    }
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = modifier
+            .height(28.dp)
+            .onSizeChanged { widthPx = it.width }
+            .pointerInput(minVal, maxIndex) {
+                detectTapGestures { offset -> updateFromX(offset.x) }
+            }
+            .pointerInput(minVal, maxIndex) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    updateFromX(change.position.x)
+                }
+            }
+    ) {
+        // Inactive track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(inactiveColor)
+        )
+        // Active track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(activeColor)
+        )
+        // Compact thumb dot
+        val thumbSizePx = with(LocalDensity.current) { 12.dp.toPx() }
+        val thumbOffsetX = fraction * (widthPx - thumbSizePx).coerceAtLeast(0f)
+        Box(
+            modifier = Modifier
+                .graphicsLayer { translationX = thumbOffsetX }
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(activeColor)
+        )
+    }
+}
+
+@Composable
+private fun ChapterEndFooter(
+    nextChapter: ChapterItem?,
+    subtleColor: Color,
+    onNext: (ChapterItem) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 28.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (nextChapter != null) {
+            Button(onClick = { onNext(nextChapter) }) {
+                Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            Text("Конец доступных глав", color = subtleColor, fontSize = 13.sp)
         }
     }
 }
@@ -662,7 +1010,7 @@ private fun ReaderPageImage(
                     .height(320.dp),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(26.dp))
+                CircularProgressIndicator(modifier = Modifier.size(26.dp))
             }
         },
         error = {

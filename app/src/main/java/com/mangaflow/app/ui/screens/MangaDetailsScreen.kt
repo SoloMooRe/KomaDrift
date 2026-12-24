@@ -81,6 +81,7 @@ import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaCoverImage
 import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.theme.AmberWarn
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 
@@ -145,11 +146,18 @@ fun MangaDetailsScreen(
     val hasMultipleTranslators = translatorsWithCounts.size > 1
 
     val displayedChapters = remember(details, reverseOrder, chapterLangFilter, selectedTranslator) {
-        val base = details?.chapters.orEmpty().filter { ch ->
+        // Default: ascending order starting from Chapter 1!
+        val filtered = details?.chapters.orEmpty().filter { ch ->
             (chapterLangFilter == MangaLanguage.ALL || ch.language == chapterLangFilter) &&
                 (selectedTranslator == null || ch.scanlator == selectedTranslator)
         }
-        if (reverseOrder) base.reversed() else base
+        val ascending = filtered.sortedWith(
+            compareBy<ChapterItem>(
+                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
+                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
+            )
+        )
+        if (reverseOrder) ascending.reversed() else ascending
     }
 
     val lastReadId = libraryEntity?.lastReadChapterId
@@ -158,11 +166,12 @@ fun MangaDetailsScreen(
         if (all.isEmpty()) null
         else {
             all.firstOrNull { it.id == lastReadId }
-                ?: displayedChapters.lastOrNull { it.id !in readChapterIds }
-                ?: displayedChapters.lastOrNull()
+                ?: displayedChapters.firstOrNull { it.id !in readChapterIds }
+                ?: displayedChapters.firstOrNull()
                 ?: all.last()
         }
     }
+    val safeBottom = LocalSystemBarSafeInsets.current.bottom
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -190,7 +199,7 @@ fun MangaDetailsScreen(
                             }
                         )
                     },
-                    modifier = Modifier.navigationBarsPadding()
+                    modifier = Modifier.padding(bottom = safeBottom)
                 )
             }
         }
@@ -230,7 +239,7 @@ fun MangaDetailsScreen(
                 val inLib = libraryEntity?.inLibrary == true
 
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 104.dp),
+                    contentPadding = PaddingValues(bottom = 96.dp + safeBottom),
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -523,8 +532,18 @@ fun MangaDetailsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(chapter.language.badge, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        if (isRead) {
+                                            SmallBadge(
+                                                text = "Прочитано",
+                                                containerColor = MintSuccess.copy(alpha = 0.2f),
+                                                contentColor = MintSuccess
+                                            )
+                                        }
                                         if (isLastRead) {
                                             Text("Последняя", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)
                                         }

@@ -42,6 +42,7 @@ import com.google.gson.JsonParser
 import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactTopBar
+import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import kotlinx.coroutines.launch
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -184,10 +185,11 @@ fun WebLoginScreen(
         }
     }
 
+    val safeBottom = LocalSystemBarSafeInsets.current.bottom
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .navigationBarsPadding()
+            .padding(bottom = safeBottom)
     ) {
         CompactTopBar(
             title = "Вход: ${sourceInfo?.name ?: sourceId}",

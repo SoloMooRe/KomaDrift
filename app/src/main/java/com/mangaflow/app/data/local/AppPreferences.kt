@@ -59,6 +59,13 @@ class AppPreferences(context: Context) {
     private val _readerMode = MutableStateFlow(loadReaderMode())
     val readerMode: StateFlow<ReaderMode> = _readerMode.asStateFlow()
 
+    private val _readerDarkTheme = MutableStateFlow(prefs.getBoolean(KEY_READER_DARK_THEME, true))
+    val readerDarkTheme: StateFlow<Boolean> = _readerDarkTheme.asStateFlow()
+
+    // -1f = follow system brightness; 0.05f..1.0f = custom brightness only inside Reader
+    private val _readerBrightness = MutableStateFlow(prefs.getFloat(KEY_READER_BRIGHTNESS, -1f))
+    val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
+
     private val _novelFontSize = MutableStateFlow(prefs.getInt(KEY_NOVEL_FONT_SIZE, 17))
     val novelFontSize: StateFlow<Int> = _novelFontSize.asStateFlow()
 
@@ -156,6 +163,17 @@ class AppPreferences(context: Context) {
         _readerMode.value = mode
     }
 
+    fun setReaderDarkTheme(dark: Boolean) {
+        prefs.edit().putBoolean(KEY_READER_DARK_THEME, dark).apply()
+        _readerDarkTheme.value = dark
+    }
+
+    fun setReaderBrightness(brightness: Float) {
+        val value = if (brightness < 0f) -1f else brightness.coerceIn(0.05f, 1.0f)
+        prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
+        _readerBrightness.value = value
+    }
+
     fun setNovelFontSize(sizeSp: Int) {
         val clamped = sizeSp.coerceIn(13, 28)
         prefs.edit().putInt(KEY_NOVEL_FONT_SIZE, clamped).apply()
@@ -217,6 +235,8 @@ class AppPreferences(context: Context) {
         private const val KEY_LANGUAGE = "manga_language"
         private const val KEY_RANOBE_LANGUAGE = "ranobe_language"
         private const val KEY_READER_MODE = "reader_mode"
+        private const val KEY_READER_DARK_THEME = "reader_dark_theme"
+        private const val KEY_READER_BRIGHTNESS = "reader_brightness"
         private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
         private const val KEY_NOVEL_THEME = "novel_theme"
         private const val KEY_OFFLINE_ONLY = "offline_only"
