@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Language
@@ -31,19 +32,26 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangaflow.app.BuildConfig
+import com.mangaflow.app.data.local.AppCacheCleaner
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.ReaderMode
@@ -79,6 +87,15 @@ fun MenuScreen(
     val enabledRanobeCount = ranobeSources.count { it.id in enabledSources }
     val loggedInCount = remember(authStates) { authStates.values.count { it.isLoggedIn } }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    var cacheSizeBytes by remember { mutableLongStateOf(-1L) }
+    var clearingCache by remember { mutableStateOf(false) }
+    var cacheStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        cacheSizeBytes = AppCacheCleaner.calculateCacheSizeBytes(context)
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         CompactTopBar(title = "Меню и настройки")
@@ -296,7 +313,96 @@ fun MenuScreen(
                 }
             }
 
-            // 4. ONLINE UPDATES (BOUND TO SoloMooRe/KomaDrift)
+            // 4. SAFE CACHE CLEANUP
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Кэш и временные файлы",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (cacheSizeBytes < 0L) {
+                                        "Подсчёт размера кэша..."
+                                    } else {
+                                        "Занято: ${AppCacheCleaner.formatBytes(cacheSizeBytes)} (старые APK, обложки, кэш)"
+                                    },
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Входы в аккаунты, библиотека и скачанные главы манги не удаляются.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (!cacheStatusMessage.isNullOrBlank()) {
+                            Text(
+                                text = cacheStatusMessage!!,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        OutlinedButton(
+                            enabled = !clearingCache,
+                            onClick = {
+                                scope.launch {
+                                    clearingCache = true
+                                    cacheStatusMessage = null
+                                    val res = AppCacheCleaner.clearSafeCache(context, repository)
+                                    cacheSizeBytes = res.remainingBytes
+                                    cacheStatusMessage = if (res.freedBytes > 0L) {
+                                        "Кэш очищен — освобождено ${AppCacheCleaner.formatBytes(res.freedBytes)}"
+                                    } else {
+                                        "Кэш уже чист"
+                                    }
+                                    clearingCache = false
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp)
+                        ) {
+                            if (clearingCache) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Очищаем кэш...", fontSize = 13.sp)
+                            } else {
+                                Text("Очистить кэш", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. ONLINE UPDATES (BOUND TO SoloMooRe/KomaDrift)
             item {
                 val isChecking = updateState is UpdateUiState.Checking
                 Card(

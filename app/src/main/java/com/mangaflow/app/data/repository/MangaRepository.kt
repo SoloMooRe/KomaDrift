@@ -124,6 +124,12 @@ class MangaRepository(
         catalogCache.remove(contentType)
     }
 
+    fun clearMemoryCaches() {
+        catalogCache.clear()
+        detailsMemoryCache.clear()
+        chaptersMemoryCache.clear()
+    }
+
     suspend fun getAvailableImageServers(sourceId: String): List<ImageServerOption> {
         return try {
             sourceRegistry.getById(sourceId)?.getAvailableImageServers().orEmpty()

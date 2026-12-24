@@ -12,6 +12,9 @@ import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -41,6 +44,15 @@ class GroupLeSource(
     @Volatile
     private var cachedUserHash: String = ""
 
+    @Volatile
+    private var lastSsoRefreshAtMs: Long = 0L
+
+    @Volatile
+    private var lastChapterFetchAtMs: Long = 0L
+
+    private val ssoRefreshMutex = Mutex()
+    private val chapterFetchMutex = Mutex()
+
     private val siteHeaders: Map<String, String>
         get() = mapOf(
             "Referer" to "$activeBaseUrl/",
@@ -48,7 +60,74 @@ class GroupLeSource(
         )
 
     override fun cookieDomains(): List<String> =
-        (mirrors + listOf(info.baseUrl, "https://3.grouple.co")).distinct()
+        (mirrors + listOf(info.baseUrl, "https://3.grouple.co", "https://grouple.co")).distinct()
+
+    /**
+     * Silently renews the short-lived site JSESSIONID using the long-lived REMEMBER_ME SSO cookie
+     * stored on 3.grouple.co by visiting `$pageOrigin/internal/auth`.
+     * Returns true if SSO redirected back to the site (authenticated) instead of the login form.
+     */
+    private suspend fun refreshGroupLeSsoSession(
+        pageOrigin: String,
+        force: Boolean = false
+    ): Boolean = ssoRefreshMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSsoRefreshAtMs < 15_000L) {
+            return@withLock true
+        }
+        withContext(Dispatchers.IO) {
+            try {
+                val origin = pageOrigin.trimEnd('/')
+                val authUrl = "$origin/internal/auth"
+                val req = Request.Builder()
+                    .url(authUrl)
+                    .header("Referer", "$origin/")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val body = resp.body?.string().orEmpty()
+                    val hash = extractUserHash(body)
+                    if (hash.isNotBlank()) cachedUserHash = hash
+                    val stillOnLogin = finalUrl.contains("/internal/auth/login", ignoreCase = true) ||
+                        finalUrl.contains("grouple.co/internal/auth", ignoreCase = true)
+                    if (!stillOnLogin && resp.code in 200..399) {
+                        lastSsoRefreshAtMs = System.currentTimeMillis()
+                        return@withContext true
+                    }
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun extractUserHash(html: String): String {
+        if (html.isBlank()) return ""
+        return Regex("""user_hash\s*=\s*['"]([A-Za-z0-9_-]+)['"]""")
+            .find(html)?.groupValues?.get(1).orEmpty()
+    }
+
+    private suspend fun refreshUserHashFromTitle(pageOrigin: String, mangaSlug: String) {
+        if (mangaSlug.isBlank()) return
+        try {
+            val (_, html) = fetchPageFollowingGroupLeRedirects("${pageOrigin.trimEnd('/')}/${mangaSlug.trimStart('/')}")
+            val hash = extractUserHash(html)
+            if (hash.isNotBlank()) cachedUserHash = hash
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildChapterUrl(rawUrl: String): String {
+        val base = rawUrl.substringBefore("?").substringBefore("#")
+        return if (cachedUserHash.isNotBlank()) {
+            "$base?d=$cachedUserHash&mtr=true"
+        } else {
+            "$base?mtr=true"
+        }
+    }
 
     private suspend fun getWithMirrorFallback(path: String): String {
         val candidates = (listOf(activeBaseUrl) + mirrors).distinct()
@@ -468,69 +547,147 @@ class GroupLeSource(
 
     override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
         if (info.contentType == ContentType.RANOBE) return emptyList()
-        var url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=true" }
-        if (cachedUserHash.isNotBlank() && !url.contains("d=")) {
-            url = if (url.contains("?")) "$url&d=$cachedUserHash" else "$url?d=$cachedUserHash&mtr=true"
-        }
+        val rawBaseUrl = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}" }
+        val initialOrigin = Regex("^(https?://[^/]+)").find(rawBaseUrl)?.groupValues?.get(1) ?: activeBaseUrl
 
-        val (finalUrl, html) = try {
-            fetchPageFollowingGroupLeRedirects(url)
-        } catch (e: Exception) {
-            if (e.message?.contains("404") == true) {
-                throw IOException("Глава недоступна на ${info.name} (HTTP 404). Нужен вход в аккаунт в Меню → Аккаунты или переключите сайт в карточке тайтла.")
+        var lastAuthError: Exception? = null
+        var lastError: Exception? = null
+
+        for (attempt in 0..2) {
+            val url = buildChapterUrl(rawBaseUrl)
+
+            val fetchResult = try {
+                chapterFetchMutex.withLock {
+                    val sinceLast = System.currentTimeMillis() - lastChapterFetchAtMs
+                    if (sinceLast in 0L..349L) {
+                        delay(350L - sinceLast)
+                    }
+                    try {
+                        fetchPageFollowingGroupLeRedirects(url)
+                    } finally {
+                        lastChapterFetchAtMs = System.currentTimeMillis()
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty()
+                val isAuthOr404 = msg.contains("404") || msg.contains("401") || msg.contains("403")
+                val isTransient = isAuthOr404 || msg.contains("429") || msg.contains("500") ||
+                    msg.contains("502") || msg.contains("503") || msg.contains("504") ||
+                    e is IOException
+
+                if (attempt < 2 && isTransient) {
+                    if (isAuthOr404) {
+                        val failedOrigin = Regex("(https?://[^/\\s]+)").find(msg)?.groupValues?.get(1) ?: initialOrigin
+                        refreshGroupLeSsoSession(failedOrigin, force = attempt > 0)
+                        if (failedOrigin != initialOrigin) {
+                            refreshGroupLeSsoSession(initialOrigin, force = attempt > 0)
+                        }
+                        refreshUserHashFromTitle(failedOrigin, chapter.mangaId)
+                    }
+                    delay(if (attempt == 0) 650L else 1500L)
+                    lastError = e
+                    continue
+                }
+                if (isAuthOr404) {
+                    throw IOException("Глава недоступна на ${info.name} (HTTP 404). Попробуйте обновить вход в Меню → Аккаунты или переключите сайт в карточке тайтла.")
+                }
+                throw e
             }
-            throw e
-        }
 
-        val pageOrigin = Regex("^(https?://[^/]+)").find(finalUrl)?.groupValues?.get(1) ?: activeBaseUrl
-        val doc = Jsoup.parse(html, pageOrigin)
+            val (finalUrl, html) = fetchResult
+            val pageOrigin = Regex("^(https?://[^/]+)").find(finalUrl)?.groupValues?.get(1) ?: initialOrigin
+            val foundHash = extractUserHash(html)
+            if (foundHash.isNotBlank()) cachedUserHash = foundHash
 
-        if (doc.selectFirst("form.purchase-form") != null || html.contains("требуется премиум", ignoreCase = true)) {
-            throw IOException("Эта глава платная на ${info.name}. Переключите сайт в карточке тайтла.")
-        }
+            val doc = Jsoup.parse(html, pageOrigin)
 
-        val initIdx = html.indexOf("rm_h.readerInit(").takeIf { it >= 0 }
-            ?: html.indexOf("rm_h.readerDoInit(").takeIf { it >= 0 }
-            ?: html.indexOf("rm_h.readerInit")
-        if (initIdx < 0) return emptyList()
-
-        val arrStart = html.indexOf("[[", initIdx)
-        val arrEnd = html.indexOf("]]", arrStart)
-        if (arrStart < 0 || arrEnd < 0) return emptyList()
-        val block = html.substring(arrStart, arrEnd + 2)
-
-        if (block.contains("/static/deleted")) {
-            throw IOException("Для просмотра этой главы на ${info.name} требуется вход в аккаунт (Меню → Аккаунты) или смена сайта.")
-        }
-
-        val tupleRegex = Regex("""\[['"]([^'"]*)['"],\s*['"]([^'"]*)['"],\s*['"]([^'"]+)['"]""")
-        val pages = mutableListOf<PageItem>()
-        tupleRegex.findAll(block).forEachIndexed { idx, match ->
-            val server = match.groupValues[1]
-            val prefix = match.groupValues[2]
-            val path = match.groupValues[3]
-            var fullUrl = when {
-                path.startsWith("http://") || path.startsWith("https://") -> path
-                prefix.isBlank() && path.startsWith("/static/") -> "$pageOrigin$path"
-                prefix.endsWith("/manga/") -> "${server.trimEnd('/')}/${path.trimStart('/')}"
-                else -> "${server.trimEnd('/')}/${prefix.trim('/')}${if (prefix.isNotBlank()) "/" else ""}${path.trimStart('/')}"
+            if (doc.selectFirst("form.purchase-form") != null || html.contains("требуется премиум", ignoreCase = true)) {
+                throw IOException("Эта глава платная на ${info.name}. Переключите сайт в карточке тайтла.")
             }
-            if (!fullUrl.contains("://")) {
-                fullUrl = "https:${if (fullUrl.startsWith("//")) fullUrl else "//$fullUrl"}"
+
+            val initIdx = html.indexOf("rm_h.readerInit(").takeIf { it >= 0 }
+                ?: html.indexOf("rm_h.readerDoInit(").takeIf { it >= 0 }
+                ?: html.indexOf("rm_h.readerInit")
+
+            if (initIdx < 0) {
+                if (attempt < 2) {
+                    refreshGroupLeSsoSession(pageOrigin, force = true)
+                    refreshUserHashFromTitle(pageOrigin, chapter.mangaId)
+                    delay(if (attempt == 0) 650L else 1500L)
+                    continue
+                }
+                return emptyList()
             }
-            // one-way.work returns HTTP 300 stub if token query params are sent; stripping query returns HTTP 200 image!
-            if (fullUrl.contains("one-way.work", ignoreCase = true)) {
-                fullUrl = fullUrl.substringBefore("?")
+
+            val arrStart = html.indexOf("[[", initIdx)
+            val arrEnd = html.indexOf("]]", arrStart)
+            if (arrStart < 0 || arrEnd < 0) {
+                if (attempt < 2) {
+                    refreshGroupLeSsoSession(pageOrigin, force = true)
+                    refreshUserHashFromTitle(pageOrigin, chapter.mangaId)
+                    delay(if (attempt == 0) 650L else 1500L)
+                    continue
+                }
+                return emptyList()
             }
-            fullUrl = fullUrl.replace("//resh", "//h")
-            pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$pageOrigin/"))
+            val block = html.substring(arrStart, arrEnd + 2)
+
+            if (block.contains("/static/deleted")) {
+                if (attempt < 2) {
+                    refreshGroupLeSsoSession(pageOrigin, force = true)
+                    refreshUserHashFromTitle(pageOrigin, chapter.mangaId)
+                    delay(if (attempt == 0) 650L else 1500L)
+                    lastAuthError = IOException("Для просмотра этой главы на ${info.name} требуется вход в аккаунт (Меню → Аккаунты) или смена сайта.")
+                    continue
+                }
+                throw IOException("Для просмотра этой главы на ${info.name} требуется вход в аккаунт (Меню → Аккаунты) или смена сайта.")
+            }
+
+            val tupleRegex = Regex("""\[['"]([^'"]*)['"],\s*['"]([^'"]*)['"],\s*['"]([^'"]+)['"]""")
+            val pages = mutableListOf<PageItem>()
+            tupleRegex.findAll(block).forEachIndexed { idx, match ->
+                val server = match.groupValues[1]
+                val prefix = match.groupValues[2]
+                val path = match.groupValues[3]
+                var fullUrl = when {
+                    path.startsWith("http://") || path.startsWith("https://") -> path
+                    prefix.isBlank() && path.startsWith("/static/") -> "$pageOrigin$path"
+                    prefix.endsWith("/manga/") -> "${server.trimEnd('/')}/${path.trimStart('/')}"
+                    else -> "${server.trimEnd('/')}/${prefix.trim('/')}${if (prefix.isNotBlank()) "/" else ""}${path.trimStart('/')}"
+                }
+                if (!fullUrl.contains("://")) {
+                    fullUrl = "https:${if (fullUrl.startsWith("//")) fullUrl else "//$fullUrl"}"
+                }
+                // one-way.work returns HTTP 300 stub if token query params are sent; stripping query returns HTTP 200 image!
+                if (fullUrl.contains("one-way.work", ignoreCase = true)) {
+                    fullUrl = fullUrl.substringBefore("?")
+                }
+                fullUrl = fullUrl.replace("//resh", "//h")
+                pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$pageOrigin/"))
+            }
+            if (pages.isNotEmpty()) return pages
+            if (attempt < 2) {
+                delay(700L)
+            }
         }
-        return pages
+
+        throw lastAuthError ?: lastError ?: IOException("Не удалось загрузить страницы главы на ${info.name}.")
     }
 
     override suspend fun getChapterText(chapter: ChapterItem): List<String> {
-        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=true" }
-        val (finalUrl, html) = fetchPageFollowingGroupLeRedirects(url)
+        val rawBaseUrl = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}" }
+        val initialOrigin = Regex("^(https?://[^/]+)").find(rawBaseUrl)?.groupValues?.get(1) ?: activeBaseUrl
+        val (finalUrl, html) = try {
+            fetchPageFollowingGroupLeRedirects(buildChapterUrl(rawBaseUrl))
+        } catch (e: Exception) {
+            if (e.message?.contains("404") == true) {
+                refreshGroupLeSsoSession(initialOrigin, force = true)
+                refreshUserHashFromTitle(initialOrigin, chapter.mangaId)
+                fetchPageFollowingGroupLeRedirects(buildChapterUrl(rawBaseUrl))
+            } else {
+                throw e
+            }
+        }
         val doc = Jsoup.parse(html, finalUrl)
         val container = doc.selectFirst(".b-chapter-content__main, .b-chapter-content, #chapterText, .chapter-text")
             ?: doc.body()

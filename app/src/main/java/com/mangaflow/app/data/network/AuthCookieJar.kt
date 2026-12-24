@@ -42,7 +42,24 @@ class WebViewCookieJar : CookieJar {
             return raw.split(";")
                 .mapNotNull { part ->
                     val trimmed = part.trim()
-                    if (trimmed.isEmpty()) null else Cookie.parse(url, trimmed)
+                    if (trimmed.isEmpty()) return@mapNotNull null
+                    Cookie.parse(url, trimmed) ?: run {
+                        val eq = trimmed.indexOf('=')
+                        if (eq > 0) {
+                            val name = trimmed.substring(0, eq).trim()
+                            val value = trimmed.substring(eq + 1).trim()
+                            runCatching {
+                                Cookie.Builder()
+                                    .name(name)
+                                    .value(value)
+                                    .domain(url.host)
+                                    .path("/")
+                                    .build()
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
                 }
         }
         return memoryStore[url.host]?.toList() ?: emptyList()

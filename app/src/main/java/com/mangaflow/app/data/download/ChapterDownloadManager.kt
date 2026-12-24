@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,6 +93,7 @@ class ChapterDownloadManager(
             }
         }
         activeJobs[key] = job
+        ChapterDownloadService.start(context)
     }
 
     fun cancelDownload(chapterKey: String) {
@@ -206,21 +208,45 @@ class ChapterDownloadManager(
                 if (!page.referer.isNullOrBlank()) {
                     reqBuilder.header("Referer", page.referer)
                 }
-                val call = client.newCall(reqBuilder.build())
-                activeCalls[key] = call
-                try {
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
+                val request = reqBuilder.build()
+                var pageSuccess = false
+                var lastPageError: Exception? = null
+                for (attempt in 0..2) {
+                    val call = client.newCall(request)
+                    activeCalls[key] = call
+                    try {
+                        call.execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                val retryable = resp.code == 429 || resp.code in 500..599
+                                val err = IllegalStateException("Ошибка загрузки стр. ${idx + 1} (HTTP ${resp.code})")
+                                if (retryable && attempt < 2) {
+                                    lastPageError = err
+                                } else {
+                                    throw err
+                                }
+                            } else {
+                                val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
+                                val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                                val outFile = File(dir, "%04d.%s".format(idx, ext))
+                                outFile.writeBytes(bytes)
+                                totalBytes += bytes.size
+                                pageSuccess = true
+                            }
                         }
-                        val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
-                        val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
-                        val outFile = File(dir, "%04d.%s".format(idx, ext))
-                        outFile.writeBytes(bytes)
-                        totalBytes += bytes.size
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        if (activeJobs[key]?.isCancelled == true || !activeJobs.containsKey(key)) throw e
+                        lastPageError = e
+                        if (attempt >= 2) throw e
+                    } finally {
+                        activeCalls.remove(key, call)
                     }
-                } finally {
-                    activeCalls.remove(key, call)
+                    if (pageSuccess) break
+                    delay(if (attempt == 0) 600L else 1500L)
+                }
+                if (!pageSuccess) {
+                    throw lastPageError ?: IllegalStateException("Ошибка загрузки стр. ${idx + 1}")
                 }
             }
 
