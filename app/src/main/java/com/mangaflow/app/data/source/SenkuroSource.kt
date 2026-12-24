@@ -117,27 +117,29 @@ class SenkuroSource(
         if (!query.isNullOrBlank()) {
             vars["query"] = query.trim()
         }
-        if (filter.types.isNotEmpty()) {
-            val mappedTypes = filter.types.map { t ->
-                when (t) {
-                    MangaTypeFilter.MANGA -> "MANGA"
-                    MangaTypeFilter.MANHWA -> "MANHWA"
-                    MangaTypeFilter.MANHUA -> "MANHUA"
-                    MangaTypeFilter.COMICS -> "COMICS"
-                    MangaTypeFilter.OEL -> "OEL_MANGA"
-                    MangaTypeFilter.RUMANGA -> "RU_MANGA"
-                }
+        if (filter.includedTypes.isNotEmpty() || filter.excludedTypes.isNotEmpty()) {
+            fun mapType(t: MangaTypeFilter): String = when (t) {
+                MangaTypeFilter.MANGA -> "MANGA"
+                MangaTypeFilter.MANHWA -> "MANHWA"
+                MangaTypeFilter.MANHUA -> "MANHUA"
+                MangaTypeFilter.COMICS -> "COMICS"
+                MangaTypeFilter.OEL -> "OEL_MANGA"
+                MangaTypeFilter.RUMANGA -> "RU_MANGA"
             }
-            vars["type"] = mapOf("include" to mappedTypes, "exclude" to emptyList<String>())
+            vars["type"] = mapOf(
+                "include" to filter.includedTypes.map(::mapType),
+                "exclude" to filter.excludedTypes.map(::mapType)
+            )
         }
-        if (filter.genres.isNotEmpty()) {
+        if (filter.includedGenres.isNotEmpty() || filter.excludedGenres.isNotEmpty()) {
             val labelMap = ensureLabelMap()
-            val slugs = filter.genres.mapNotNull { g ->
+            fun mapSlug(g: MangaGenreFilter): String? =
                 labelMap[g.labelRu.lowercase()]
                     ?: if (g == MangaGenreFilter.ISEKAI) labelMap["исэкай"] else null
-            }
-            if (slugs.isNotEmpty()) {
-                vars["label"] = mapOf("include" to slugs, "exclude" to emptyList<String>())
+            val inc = filter.includedGenres.mapNotNull(::mapSlug)
+            val exc = filter.excludedGenres.mapNotNull(::mapSlug)
+            if (inc.isNotEmpty() || exc.isNotEmpty()) {
+                vars["label"] = mapOf("include" to inc, "exclude" to exc)
             }
         }
         return vars

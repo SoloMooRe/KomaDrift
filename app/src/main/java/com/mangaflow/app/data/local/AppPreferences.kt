@@ -93,6 +93,16 @@ class AppPreferences(context: Context) {
     private val _autoCheckUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true))
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
 
+    // Library display preferences (default: "list" matching modern bookmark list design)
+    private val _libraryViewMode = MutableStateFlow(prefs.getString(KEY_LIBRARY_VIEW_MODE, "list") ?: "list")
+    val libraryViewMode: StateFlow<String> = _libraryViewMode.asStateFlow()
+
+    private val _librarySortBy = MutableStateFlow(prefs.getString(KEY_LIBRARY_SORT_BY, "read_date") ?: "read_date")
+    val librarySortBy: StateFlow<String> = _librarySortBy.asStateFlow()
+
+    private val _librarySortDesc = MutableStateFlow(prefs.getBoolean(KEY_LIBRARY_SORT_DESC, true))
+    val librarySortDesc: StateFlow<Boolean> = _librarySortDesc.asStateFlow()
+
     private val _authStates = MutableStateFlow(loadAllAuthStates())
     val authStates: StateFlow<Map<String, SourceAuthState>> = _authStates.asStateFlow()
 
@@ -257,6 +267,21 @@ class AppPreferences(context: Context) {
         _autoCheckUpdates.value = enabled
     }
 
+    fun setLibraryViewMode(mode: String) {
+        prefs.edit().putString(KEY_LIBRARY_VIEW_MODE, mode).apply()
+        _libraryViewMode.value = mode
+    }
+
+    fun setLibrarySortBy(sortBy: String) {
+        prefs.edit().putString(KEY_LIBRARY_SORT_BY, sortBy).apply()
+        _librarySortBy.value = sortBy
+    }
+
+    fun setLibrarySortDesc(desc: Boolean) {
+        prefs.edit().putBoolean(KEY_LIBRARY_SORT_DESC, desc).apply()
+        _librarySortDesc.value = desc
+    }
+
     fun saveSourceAuth(sourceId: String, isLoggedIn: Boolean, username: String = "", bearerToken: String = "") {
         prefs.edit()
             .putBoolean("auth_logged_$sourceId", isLoggedIn)
@@ -292,5 +317,8 @@ class AppPreferences(context: Context) {
         private const val KEY_HIGH_REFRESH = "high_refresh_120hz"
         private const val KEY_GITHUB_REPO = "github_update_repo"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
+        private const val KEY_LIBRARY_SORT_BY = "library_sort_by"
+        private const val KEY_LIBRARY_SORT_DESC = "library_sort_desc"
     }
 }

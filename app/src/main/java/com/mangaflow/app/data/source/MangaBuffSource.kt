@@ -58,51 +58,51 @@ class MangaBuffSource(
         return normalizeUrl(m.groupValues[1])
     }
 
+    private fun mapTypeId(t: MangaTypeFilter): Int = when (t) {
+        MangaTypeFilter.MANGA -> 1
+        MangaTypeFilter.OEL -> 2
+        MangaTypeFilter.MANHWA -> 3
+        MangaTypeFilter.MANHUA -> 4
+        MangaTypeFilter.RUMANGA -> 6
+        MangaTypeFilter.COMICS -> 7
+    }
+
+    private fun mapGenreId(g: MangaGenreFilter): Int = when (g) {
+        MangaGenreFilter.ACTION -> 2
+        MangaGenreFilter.SCHOOL -> 3
+        MangaGenreFilter.MARTIAL_ARTS -> 4
+        MangaGenreFilter.HAREM -> 6
+        MangaGenreFilter.DETECTIVE -> 9
+        MangaGenreFilter.JOSEI -> 10
+        MangaGenreFilter.DRAMA -> 12
+        MangaGenreFilter.HISTORY -> 13
+        MangaGenreFilter.COMEDY -> 14
+        MangaGenreFilter.MYSTERY -> 16
+        MangaGenreFilter.SLICE_OF_LIFE -> 19
+        MangaGenreFilter.TRAGEDY -> 23
+        MangaGenreFilter.ADVENTURE -> 24
+        MangaGenreFilter.PSYCHOLOGY -> 25
+        MangaGenreFilter.ROMANCE -> 26
+        MangaGenreFilter.SCIFI -> 27
+        MangaGenreFilter.SHONEN -> 29
+        MangaGenreFilter.SUPERNATURAL -> 30
+        MangaGenreFilter.SHOJO -> 31
+        MangaGenreFilter.SPORT -> 32
+        MangaGenreFilter.SEINEN -> 33
+        MangaGenreFilter.THRILLER -> 34
+        MangaGenreFilter.HORROR -> 35
+        MangaGenreFilter.FANTASY -> 36
+        MangaGenreFilter.ISEKAI -> 36
+        MangaGenreFilter.ECCHI -> 38
+    }
+
     private fun buildFilterParams(filter: CatalogFilter): String {
         if (filter.isEmpty) return ""
         val sb = StringBuilder()
-        filter.types.forEach { t ->
-            val id = when (t) {
-                MangaTypeFilter.MANGA -> 1
-                MangaTypeFilter.OEL -> 2
-                MangaTypeFilter.MANHWA -> 3
-                MangaTypeFilter.MANHUA -> 4
-                MangaTypeFilter.RUMANGA -> 6
-                MangaTypeFilter.COMICS -> 7
-            }
-            sb.append("&type_id[]=").append(id)
-        }
-        filter.genres.forEach { g ->
-            val id = when (g) {
-                MangaGenreFilter.ACTION -> 2
-                MangaGenreFilter.SCHOOL -> 3
-                MangaGenreFilter.MARTIAL_ARTS -> 4
-                MangaGenreFilter.HAREM -> 6
-                MangaGenreFilter.DETECTIVE -> 9
-                MangaGenreFilter.JOSEI -> 10
-                MangaGenreFilter.DRAMA -> 12
-                MangaGenreFilter.HISTORY -> 13
-                MangaGenreFilter.COMEDY -> 14
-                MangaGenreFilter.MYSTERY -> 16
-                MangaGenreFilter.SLICE_OF_LIFE -> 19
-                MangaGenreFilter.TRAGEDY -> 23
-                MangaGenreFilter.ADVENTURE -> 24
-                MangaGenreFilter.PSYCHOLOGY -> 25
-                MangaGenreFilter.ROMANCE -> 26
-                MangaGenreFilter.SCIFI -> 27
-                MangaGenreFilter.SHONEN -> 29
-                MangaGenreFilter.SUPERNATURAL -> 30
-                MangaGenreFilter.SHOJO -> 31
-                MangaGenreFilter.SPORT -> 32
-                MangaGenreFilter.SEINEN -> 33
-                MangaGenreFilter.THRILLER -> 34
-                MangaGenreFilter.HORROR -> 35
-                MangaGenreFilter.FANTASY -> 36
-                MangaGenreFilter.ISEKAI -> 36
-                MangaGenreFilter.ECCHI -> 38
-            }
-            sb.append("&genres[]=").append(id)
-        }
+        filter.includedTypes.forEach { sb.append("&type_id[]=").append(mapTypeId(it)) }
+        filter.excludedTypes.forEach { sb.append("&without_type_id[]=").append(mapTypeId(it)) }
+        filter.includedGenres.forEach { sb.append("&genres[]=").append(mapGenreId(it)) }
+        filter.excludedGenres.forEach { sb.append("&without_genres[]=").append(mapGenreId(it)) }
         return sb.toString()
     }
 

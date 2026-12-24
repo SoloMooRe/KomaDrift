@@ -152,6 +152,49 @@ class MangaRepository(
         }
     }
 
+    fun findMatchingLibraryEntry(
+        uniqueKey: String,
+        title: String,
+        altTitle: String,
+        libraryItems: List<LibraryMangaEntity>,
+        alternateSources: List<MangaItem> = emptyList()
+    ): LibraryMangaEntity? {
+        if (libraryItems.isEmpty()) return null
+        libraryItems.firstOrNull { it.uniqueKey == uniqueKey }?.let { return it }
+        if (alternateSources.isNotEmpty()) {
+            val altKeys = alternateSources.map { it.uniqueKey }.toSet()
+            libraryItems.firstOrNull { it.uniqueKey in altKeys }?.let { return it }
+        }
+        val targetKeys = buildSet {
+            normalizeTitleKey(altTitle).takeIf { it.length >= 3 }?.let { add(it) }
+            normalizeTitleKey(title).takeIf { it.length >= 3 }?.let { add(it) }
+            alternateSources.forEach { alt ->
+                normalizeTitleKey(alt.altTitle).takeIf { it.length >= 3 }?.let { add(it) }
+                normalizeTitleKey(alt.title).takeIf { it.length >= 3 }?.let { add(it) }
+            }
+        }
+        if (targetKeys.isEmpty()) return null
+        return libraryItems.firstOrNull { entity ->
+            val eOrig = normalizeTitleKey(entity.altTitle)
+            val eMain = normalizeTitleKey(entity.title)
+            (eOrig.length >= 3 && eOrig in targetKeys) || (eMain.length >= 3 && eMain in targetKeys)
+        }
+    }
+
+    private suspend fun findExistingUnifiedLibraryEntry(
+        uniqueKey: String,
+        title: String,
+        altTitle: String
+    ): LibraryMangaEntity? {
+        val direct = libraryDao.getManga(uniqueKey)
+        if (direct != null && direct.inLibrary) return direct
+        val allInLib = libraryDao.getAllLibraryOnce()
+        return findMatchingLibraryEntry(uniqueKey, title, altTitle, allInLib) ?: direct
+    }
+
+    fun groupItemsAcrossSites(items: List<MangaItem>): List<MangaItem> =
+        groupByOriginalTitle(items)
+
     fun getGroupedVariants(uniqueKey: String): List<MangaItem> {
         val existing = titleGroups[uniqueKey]
         if (!existing.isNullOrEmpty()) return existing
@@ -487,25 +530,52 @@ class MangaRepository(
         details: MangaDetails,
         category: LibraryCategory
     ) {
-        val existing = libraryDao.getManga(details.manga.uniqueKey)
+        val allInLib = libraryDao.getAllLibraryOnce()
+        val matched = findMatchingLibraryEntry(
+            uniqueKey = details.manga.uniqueKey,
+            title = details.manga.title,
+            altTitle = details.manga.altTitle,
+            libraryItems = allInLib,
+            alternateSources = getGroupedVariants(details.manga.uniqueKey)
+        )
+        val existing = matched ?: libraryDao.getManga(details.manga.uniqueKey)
+        val targetKey = existing?.uniqueKey ?: details.manga.uniqueKey
+
+        // Keep ONE unified card per original title: remove any stale duplicates
+        val targetTitleKeys = buildSet {
+            normalizeTitleKey(details.manga.altTitle).takeIf { it.length >= 3 }?.let { add(it) }
+            normalizeTitleKey(details.manga.title).takeIf { it.length >= 3 }?.let { add(it) }
+        }
+        if (targetTitleKeys.isNotEmpty()) {
+            allInLib.forEach { entry ->
+                if (entry.uniqueKey != targetKey) {
+                    val eo = normalizeTitleKey(entry.altTitle)
+                    val em = normalizeTitleKey(entry.title)
+                    if ((eo.length >= 3 && eo in targetTitleKeys) || (em.length >= 3 && em in targetTitleKeys)) {
+                        libraryDao.removeFromLibrary(entry.uniqueKey)
+                    }
+                }
+            }
+        }
+
         libraryDao.upsert(
             LibraryMangaEntity(
-                uniqueKey = details.manga.uniqueKey,
-                sourceId = details.manga.sourceId,
-                sourceName = details.manga.sourceName,
-                mangaId = details.manga.id,
-                title = details.manga.title,
-                altTitle = details.manga.altTitle,
-                coverUrl = details.manga.coverUrl,
+                uniqueKey = targetKey,
+                sourceId = existing?.sourceId ?: details.manga.sourceId,
+                sourceName = existing?.sourceName ?: details.manga.sourceName,
+                mangaId = existing?.mangaId ?: details.manga.id,
+                title = details.manga.title.ifBlank { existing?.title.orEmpty() },
+                altTitle = details.manga.altTitle.ifBlank { existing?.altTitle.orEmpty() },
+                coverUrl = details.manga.coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
                 localCoverPath = existing?.localCoverPath,
-                languageCode = details.manga.language.code,
+                languageCode = existing?.languageCode ?: details.manga.language.code,
                 contentTypeKey = details.manga.contentType.key,
                 categoryKey = category.key,
-                description = details.description,
-                author = details.author,
-                status = details.status,
-                genresCsv = details.genres.joinToString(","),
-                extraRef = details.manga.extraRef,
+                description = details.description.ifBlank { existing?.description.orEmpty() },
+                author = details.author.ifBlank { existing?.author.orEmpty() },
+                status = details.status.ifBlank { existing?.status.orEmpty() },
+                genresCsv = details.genres.joinToString(",").ifBlank { existing?.genresCsv.orEmpty() },
+                extraRef = existing?.extraRef?.ifBlank { details.manga.extraRef } ?: details.manga.extraRef,
                 inLibrary = true,
                 addedAt = existing?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = existing?.lastReadAt ?: 0L,
@@ -513,6 +583,15 @@ class MangaRepository(
                 lastReadChapterTitle = existing?.lastReadChapterTitle
             )
         )
+    }
+
+    suspend fun removeFromLibrarySynced(uniqueKey: String, title: String = "", altTitle: String = "") {
+        libraryDao.removeFromLibrary(uniqueKey)
+        val allInLib = libraryDao.getAllLibraryOnce()
+        val matched = findMatchingLibraryEntry(uniqueKey, title, altTitle, allInLib)
+        if (matched != null) {
+            libraryDao.removeFromLibrary(matched.uniqueKey)
+        }
     }
 
     suspend fun updateCategory(uniqueKey: String, category: LibraryCategory) {
@@ -733,9 +812,13 @@ class MangaRepository(
         chapter: ChapterItem
     ) {
         val now = System.currentTimeMillis()
-        val existing = libraryDao.getManga(mangaKey)
         val cachedDetails = detailsMemoryCache[mangaKey]
         val cachedManga = cachedDetails?.manga ?: mangaMemoryCache[mangaKey]
+        val existing = findExistingUnifiedLibraryEntry(
+            uniqueKey = mangaKey,
+            title = cachedManga?.title.orEmpty(),
+            altTitle = cachedManga?.altTitle.orEmpty()
+        )
 
         if (existing == null && cachedManga != null) {
             libraryDao.upsert(
@@ -769,6 +852,7 @@ class MangaRepository(
                 existing.copy(
                     inLibrary = true,
                     categoryKey = nextCategory,
+                    altTitle = existing.altTitle.ifBlank { cachedManga?.altTitle.orEmpty() },
                     lastReadAt = now,
                     lastReadChapterId = chapter.id,
                     lastReadChapterTitle = chapter.displayTitle

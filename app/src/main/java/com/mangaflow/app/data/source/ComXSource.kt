@@ -31,6 +31,7 @@ class ComXSource(
         loginUrl = "https://com-x.life/",
         languages = setOf(MangaLanguage.RU),
         contentType = ContentType.MANGA,
+        supportsDirectLogin = true,
         description = "Com-X.life — комиксы, манга, манхва и маньхуа"
     )
 
@@ -42,6 +43,41 @@ class ComXSource(
     )
 
     override fun cookieDomains(): List<String> = listOf(baseUrl)
+
+    override suspend fun directLogin(username: String, password: String): Result<Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val form = FormBody.Builder()
+                    .add("login_name", username.trim())
+                    .add("login_password", password)
+                    .add("login", "submit")
+                    .build()
+                val req = Request.Builder()
+                    .url("$baseUrl/")
+                    .header("Referer", "$baseUrl/")
+                    .header("Origin", baseUrl)
+                    .post(form)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val html = resp.body?.string().orEmpty()
+                    if (resp.request.url.toString().contains("/_c?")) {
+                        return@withContext Result.failure(
+                            Exception("Сначала откройте Com-X через встроенный браузер, чтобы пройти проверку сайта.")
+                        )
+                    }
+                    val loggedIn = html.contains("action=logout", ignoreCase = true) ||
+                        html.contains("do=logout", ignoreCase = true) ||
+                        html.contains("profile__user", ignoreCase = true)
+                    if (loggedIn) {
+                        Result.success(username.trim() to "")
+                    } else {
+                        Result.failure(Exception("Неверный логин или пароль. Попробуйте вход через встроенный браузер."))
+                    }
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     override suspend fun getAvailableImageServers(): List<ImageServerOption> = listOf(
         ImageServerOption("global", "Основной (img)"),

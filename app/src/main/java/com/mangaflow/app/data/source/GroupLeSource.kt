@@ -11,8 +11,13 @@ import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.MangaTypeFilter
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.jsoup.Jsoup
+import java.io.IOException
 import java.net.URLEncoder
 
 /**
@@ -32,6 +37,9 @@ class GroupLeSource(
 
     @Volatile
     private var activeBaseUrl: String = info.baseUrl.trimEnd('/')
+
+    @Volatile
+    private var cachedUserHash: String = ""
 
     private val siteHeaders: Map<String, String>
         get() = mapOf(
@@ -60,51 +68,106 @@ class GroupLeSource(
         throw lastErr ?: IllegalStateException("Сайт ${info.name} недоступен")
     }
 
+    /**
+     * Fetches a GroupLe page while returning the REAL final URL (after HTTP redirects and GroupLe's
+     * `#red-form` cross-site interstitial), so chapter links never resolve to the wrong domain.
+     */
+    private suspend fun fetchPageFollowingGroupLeRedirects(
+        startUrl: String
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        fun executeGet(url: String, referer: String): Triple<Int, String, String> {
+            val req = Request.Builder()
+                .url(url)
+                .header("Referer", referer)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .get()
+                .build()
+            return client.newCall(req).execute().use { resp ->
+                Triple(resp.code, resp.request.url.toString(), resp.body?.string().orEmpty())
+            }
+        }
+
+        var (code, finalUrl, html) = executeGet(startUrl, "$activeBaseUrl/")
+        if (code == 404 && html.contains("NOT FOUND", ignoreCase = true)) {
+            throw IOException("HTTP 404 для $startUrl")
+        }
+
+        // Automatically follow GroupLe's "Вы переходите на другой НАШ сайт!" (#red-form)
+        if (html.contains("id=\"red-form\"") || html.contains("/internal/doRedirect")) {
+            val formDoc = Jsoup.parse(html, finalUrl)
+            val formAction = formDoc.selectFirst("form#red-form, form[action*=doRedirect]")?.absUrl("action").orEmpty()
+            if (formAction.startsWith("http")) {
+                val formBody = FormBody.Builder()
+                    .add("_agree", "")
+                    .add("agree", "on")
+                    .build()
+                val postReq = Request.Builder()
+                    .url(formAction)
+                    .header("Referer", finalUrl)
+                    .post(formBody)
+                    .build()
+                client.newCall(postReq).execute().use { resp ->
+                    code = resp.code
+                    finalUrl = resp.request.url.toString()
+                    html = resp.body?.string().orEmpty()
+                }
+            }
+        }
+
+        if (code == 404) {
+            throw IOException("HTTP 404 для $finalUrl — требуется вход на ${info.name} или глава удалена")
+        }
+        if (code !in 200..299) {
+            throw IOException("HTTP $code для $finalUrl")
+        }
+        finalUrl to html
+    }
+
+    private fun mapTypeElementId(t: MangaTypeFilter): Int = when (t) {
+        MangaTypeFilter.MANGA -> 9451
+        MangaTypeFilter.MANHWA -> 3001
+        MangaTypeFilter.MANHUA -> 3002
+        MangaTypeFilter.COMICS -> 3515
+        MangaTypeFilter.OEL -> 9577
+        MangaTypeFilter.RUMANGA -> 9577
+    }
+
+    private fun mapGenreElementId(g: MangaGenreFilter): Int = when (g) {
+        MangaGenreFilter.ACTION -> 2155
+        MangaGenreFilter.MARTIAL_ARTS -> 2143
+        MangaGenreFilter.HAREM -> 2142
+        MangaGenreFilter.DETECTIVE -> 2152
+        MangaGenreFilter.JOSEI -> 2158
+        MangaGenreFilter.DRAMA -> 2118
+        MangaGenreFilter.HISTORY -> 2119
+        MangaGenreFilter.ISEKAI -> 9450
+        MangaGenreFilter.COMEDY -> 2136
+        MangaGenreFilter.MYSTERY -> 10292
+        MangaGenreFilter.SCIFI -> 2133
+        MangaGenreFilter.SLICE_OF_LIFE -> 2135
+        MangaGenreFilter.ADVENTURE -> 2130
+        MangaGenreFilter.PSYCHOLOGY -> 2144
+        MangaGenreFilter.ROMANCE -> 2121
+        MangaGenreFilter.SUPERNATURAL -> 2159
+        MangaGenreFilter.SHOJO -> 2122
+        MangaGenreFilter.SHONEN -> 2134
+        MangaGenreFilter.SPORT -> 2129
+        MangaGenreFilter.SEINEN -> 2138
+        MangaGenreFilter.TRAGEDY -> 2153
+        MangaGenreFilter.THRILLER -> 2150
+        MangaGenreFilter.HORROR -> 2125
+        MangaGenreFilter.FANTASY -> 2131
+        MangaGenreFilter.SCHOOL -> 2127
+        MangaGenreFilter.ECCHI -> 2149
+    }
+
     private fun buildFilterParams(filter: CatalogFilter): String {
         if (filter.isEmpty) return ""
         val sb = StringBuilder()
-        filter.types.forEach { t ->
-            val id = when (t) {
-                MangaTypeFilter.MANGA -> 9451
-                MangaTypeFilter.MANHWA -> 3001
-                MangaTypeFilter.MANHUA -> 3002
-                MangaTypeFilter.COMICS -> 3515
-                MangaTypeFilter.OEL -> 9577
-                MangaTypeFilter.RUMANGA -> 9577
-            }
-            sb.append("&elements=").append(id)
-        }
-        filter.genres.forEach { g ->
-            val id = when (g) {
-                MangaGenreFilter.ACTION -> 2155
-                MangaGenreFilter.MARTIAL_ARTS -> 2143
-                MangaGenreFilter.HAREM -> 2142
-                MangaGenreFilter.DETECTIVE -> 2152
-                MangaGenreFilter.JOSEI -> 2158
-                MangaGenreFilter.DRAMA -> 2118
-                MangaGenreFilter.HISTORY -> 2119
-                MangaGenreFilter.ISEKAI -> 9450
-                MangaGenreFilter.COMEDY -> 2136
-                MangaGenreFilter.MYSTERY -> 10292
-                MangaGenreFilter.SCIFI -> 2133
-                MangaGenreFilter.SLICE_OF_LIFE -> 2135
-                MangaGenreFilter.ADVENTURE -> 2130
-                MangaGenreFilter.PSYCHOLOGY -> 2144
-                MangaGenreFilter.ROMANCE -> 2121
-                MangaGenreFilter.SUPERNATURAL -> 2159
-                MangaGenreFilter.SHOJO -> 2122
-                MangaGenreFilter.SHONEN -> 2134
-                MangaGenreFilter.SPORT -> 2129
-                MangaGenreFilter.SEINEN -> 2138
-                MangaGenreFilter.TRAGEDY -> 2153
-                MangaGenreFilter.THRILLER -> 2150
-                MangaGenreFilter.HORROR -> 2125
-                MangaGenreFilter.FANTASY -> 2131
-                MangaGenreFilter.SCHOOL -> 2127
-                MangaGenreFilter.ECCHI -> 2149
-            }
-            sb.append("&elements=").append(id)
-        }
+        filter.includedTypes.forEach { sb.append("&includeElementIds=").append(mapTypeElementId(it)) }
+        filter.excludedTypes.forEach { sb.append("&excludeElementIds=").append(mapTypeElementId(it)) }
+        filter.includedGenres.forEach { sb.append("&includeElementIds=").append(mapGenreElementId(it)) }
+        filter.excludedGenres.forEach { sb.append("&excludeElementIds=").append(mapGenreElementId(it)) }
         return sb.toString()
     }
 
@@ -235,7 +298,6 @@ class GroupLeSource(
         val seen = HashSet<String>()
         val items = mutableListOf<MangaItem>()
 
-        // Modern GroupLe cards: a.entity-card-tile
         for (tile in doc.select("a.entity-card-tile, div.tile")) {
             val linkEl = if (tile.tagName() == "a") tile else tile.selectFirst("a[href]") ?: continue
             val href = linkEl.attr("href")
@@ -272,49 +334,131 @@ class GroupLeSource(
 
     override suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails {
         val slug = manga.id.trimStart('/')
-        val pageUrl = manga.extraRef.takeIf { it.startsWith("http") } ?: "$activeBaseUrl/$slug"
-        val html = client.getString(pageUrl, siteHeaders)
-        val doc = Jsoup.parse(html, activeBaseUrl)
+        val candidateUrls = buildList {
+            if (manga.extraRef.startsWith("http")) add(manga.extraRef)
+            add("$activeBaseUrl/$slug")
+            mirrors.forEach { m -> add("${m.trimEnd('/')}/$slug") }
+        }.distinct()
 
-        val description = doc.selectFirst(".manga-description, [itemprop=description], .subject-description")
+        var finalUrl = candidateUrls.first()
+        var html = ""
+        var lastError: Exception? = null
+        for (url in candidateUrls) {
+            try {
+                val res = fetchPageFollowingGroupLeRedirects(url)
+                finalUrl = res.first
+                html = res.second
+                if (html.isNotBlank()) break
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (html.isBlank()) {
+            throw lastError ?: IOException("Не удалось открыть тайтл на ${info.name}")
+        }
+
+        val pageOrigin = Regex("^(https?://[^/]+)").find(finalUrl)?.groupValues?.get(1) ?: activeBaseUrl
+        val doc = Jsoup.parse(html, pageOrigin)
+
+        // Extract optional user_hash for authenticated GroupLe chapters (?d=<hash>&mtr=true)
+        val userHashScript = doc.selectFirst("script:containsData(user_hash)")?.data().orEmpty()
+        val foundHash = Regex("""user_hash\s*=\s*['"]([A-Za-z0-9_-]+)['"]""").find(userHashScript)?.groupValues?.get(1).orEmpty()
+        if (foundHash.isNotBlank()) cachedUserHash = foundHash
+        val chapterQuery = if (cachedUserHash.isNotBlank()) "?d=$cachedUserHash&mtr=true" else "?mtr=true"
+
+        val description = doc.selectFirst("div[itemprop=description].content-reset, .manga-description, [itemprop=description], .subject-description")
             ?.text()?.trim().orEmpty()
-        val author = doc.select(".elem_author a, .elem_screenwriter a").eachText().joinToString(", ")
-        val genres = doc.select(".elem_genre a, .elem_tag a").eachText().distinct().take(12)
-        val cover = doc.selectFirst(".picture-fotorama img, .subject-cover img, meta[property=og:image]")
-            ?.let { it.attr("data-full").ifBlank { it.attr("src") }.ifBlank { it.attr("content") } }
+        val altTitle = doc.select("#alt-names-dialog .modal-body .py-1")
+            .map { it.text().trim() }
+            .firstOrNull { it.isNotBlank() && it != manga.title }
+            .orEmpty()
+            .ifBlank { manga.altTitle }
+        val author = doc.select(".cr-main-person-item__name a, .elem_author a, .elem_screenwriter a")
+            .eachText().distinct().joinToString(", ")
+        val genres = doc.select(".creation-element-tags__item span:not(.text-secondary), .elem_genre a, .elem_tag a")
+            .eachText().distinct().take(12)
+        val cover = doc.selectFirst(".cr-hero-poster__img, .picture-fotorama img, .subject-cover img, meta[property=og:image]")
+            ?.let { it.attr("data-full").ifBlank { it.attr("src") }.ifBlank { it.attr("data-src") }.ifBlank { it.attr("content") } }
             .orEmpty().ifBlank { manga.coverUrl }
 
-        val seenCh = HashSet<String>()
+        // Check copyright removal notice -> return 0 chapters so MangaDetails auto-switches to another site
+        val copyrightRemoved = doc.selectFirst(".alert.alert-warning:contains(Запрещена публикация)") != null
         val chapters = mutableListOf<ChapterItem>()
-        for (a in doc.select("a.chapter-link, a[href*=/vol]")) {
-            val href = a.attr("href")
-            if (!href.contains("/vol")) continue
-            val cleanHref = href.substringBefore("?")
-            val abs = a.absUrl("href").substringBefore("?").ifBlank { "$activeBaseUrl$cleanHref" }
-            if (!seenCh.add(cleanHref)) continue
-            val text = a.text().trim()
-            val volMatch = Regex("/vol([^/]+)/([^/?#]+)").find(cleanHref)
-            val vol = volMatch?.groupValues?.getOrNull(1).orEmpty()
-            val chNum = volMatch?.groupValues?.getOrNull(2).orEmpty()
-            val isPaid = a.hasClass("chapter-paid") || a.selectFirst(".fa-coins, .fa-lock") != null
-            chapters.add(
-                ChapterItem(
-                    sourceId = info.id,
-                    mangaId = manga.id,
-                    id = cleanHref.trimStart('/'),
-                    title = text,
-                    number = chNum,
-                    volume = vol,
-                    language = MangaLanguage.RU,
-                    contentType = info.contentType,
-                    isPaid = isPaid,
-                    extraRef = "$abs?mtr=1"
-                )
-            )
+        if (!copyrightRemoved) {
+            val seenCh = HashSet<String>()
+            val rows = doc.select("tr.item-row")
+            if (rows.isNotEmpty()) {
+                for (row in rows) {
+                    val a = row.selectFirst("a.chapter-link") ?: continue
+                    val rawHref = a.attr("href")
+                    if (!rawHref.contains("/vol")) continue
+                    val cleanHref = rawHref.substringBefore("?").substringBefore("#")
+                    val abs = a.absUrl("href").substringBefore("?").substringBefore("#")
+                        .ifBlank { "$pageOrigin$cleanHref" }
+                    if (!seenCh.add(cleanHref)) continue
+
+                    val text = a.ownText().ifBlank { a.text() }.trim()
+                    val volMatch = Regex("/vol([^/]+)/([^/?#]+)").find(cleanHref)
+                    val vol = row.attr("data-vol").ifBlank { volMatch?.groupValues?.getOrNull(1).orEmpty() }
+                    val numFromAttr = row.selectFirst("td.item-title")?.attr("data-num")
+                        ?.toDoubleOrNull()?.let { v ->
+                            val scaled = v / 10.0
+                            if (scaled % 1.0 == 0.0) scaled.toInt().toString() else scaled.toString()
+                        }.orEmpty()
+                    val chNum = numFromAttr.ifBlank { volMatch?.groupValues?.getOrNull(2).orEmpty() }
+                    val date = row.selectFirst("td.date, td.d-none:last-of-type")?.text()?.trim().orEmpty()
+                    val scanlator = a.attr("title").trim()
+                    val isPaid = a.hasClass("chapter-paid") ||
+                        row.selectFirst("td.date.text-info, .fa-coins, .fa-lock, .chapter-paid") != null
+
+                    chapters.add(
+                        ChapterItem(
+                            sourceId = info.id,
+                            mangaId = manga.id,
+                            id = cleanHref.trimStart('/'),
+                            title = text,
+                            number = chNum,
+                            volume = vol,
+                            language = MangaLanguage.RU,
+                            contentType = info.contentType,
+                            scanlator = scanlator,
+                            date = date,
+                            isPaid = isPaid,
+                            extraRef = "$abs$chapterQuery"
+                        )
+                    )
+                }
+            } else {
+                // Fallback for LibreBook / SelfLib / older markup
+                for (a in doc.select("a.chapter-link")) {
+                    val rawHref = a.attr("href")
+                    if (!rawHref.contains("/vol")) continue
+                    val cleanHref = rawHref.substringBefore("?").substringBefore("#")
+                    val abs = a.absUrl("href").substringBefore("?").substringBefore("#")
+                        .ifBlank { "$pageOrigin$cleanHref" }
+                    if (!seenCh.add(cleanHref)) continue
+                    val volMatch = Regex("/vol([^/]+)/([^/?#]+)").find(cleanHref)
+                    val isPaid = a.hasClass("chapter-paid") || a.selectFirst(".fa-coins, .fa-lock") != null
+                    chapters.add(
+                        ChapterItem(
+                            sourceId = info.id,
+                            mangaId = manga.id,
+                            id = cleanHref.trimStart('/'),
+                            title = a.text().trim(),
+                            number = volMatch?.groupValues?.getOrNull(2).orEmpty(),
+                            volume = volMatch?.groupValues?.getOrNull(1).orEmpty(),
+                            language = MangaLanguage.RU,
+                            contentType = info.contentType,
+                            isPaid = isPaid,
+                            extraRef = "$abs$chapterQuery"
+                        )
+                    )
+                }
+            }
         }
 
         return MangaDetails(
-            manga = manga.copy(coverUrl = cover, contentType = info.contentType),
+            manga = manga.copy(altTitle = altTitle, coverUrl = cover, contentType = info.contentType, extraRef = finalUrl),
             description = description.ifBlank { "Описание отсутствует." },
             author = author,
             genres = genres,
@@ -324,16 +468,40 @@ class GroupLeSource(
 
     override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
         if (info.contentType == ContentType.RANOBE) return emptyList()
-        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=1" }
-        val html = client.getString(url, siteHeaders)
+        var url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=true" }
+        if (cachedUserHash.isNotBlank() && !url.contains("d=")) {
+            url = if (url.contains("?")) "$url&d=$cachedUserHash" else "$url?d=$cachedUserHash&mtr=true"
+        }
 
-        // Parse rm_h.readerInit(chapterInfo, [['https://server/', '', 'path/1.jpg?...', w, h, ''], ...])
-        val initIdx = html.indexOf("rm_h.readerInit")
+        val (finalUrl, html) = try {
+            fetchPageFollowingGroupLeRedirects(url)
+        } catch (e: Exception) {
+            if (e.message?.contains("404") == true) {
+                throw IOException("Глава недоступна на ${info.name} (HTTP 404). Нужен вход в аккаунт в Меню → Аккаунты или переключите сайт в карточке тайтла.")
+            }
+            throw e
+        }
+
+        val pageOrigin = Regex("^(https?://[^/]+)").find(finalUrl)?.groupValues?.get(1) ?: activeBaseUrl
+        val doc = Jsoup.parse(html, pageOrigin)
+
+        if (doc.selectFirst("form.purchase-form") != null || html.contains("требуется премиум", ignoreCase = true)) {
+            throw IOException("Эта глава платная на ${info.name}. Переключите сайт в карточке тайтла.")
+        }
+
+        val initIdx = html.indexOf("rm_h.readerInit(").takeIf { it >= 0 }
+            ?: html.indexOf("rm_h.readerDoInit(").takeIf { it >= 0 }
+            ?: html.indexOf("rm_h.readerInit")
         if (initIdx < 0) return emptyList()
+
         val arrStart = html.indexOf("[[", initIdx)
         val arrEnd = html.indexOf("]]", arrStart)
         if (arrStart < 0 || arrEnd < 0) return emptyList()
         val block = html.substring(arrStart, arrEnd + 2)
+
+        if (block.contains("/static/deleted")) {
+            throw IOException("Для просмотра этой главы на ${info.name} требуется вход в аккаунт (Меню → Аккаунты) или смена сайта.")
+        }
 
         val tupleRegex = Regex("""\[['"]([^'"]*)['"],\s*['"]([^'"]*)['"],\s*['"]([^'"]+)['"]""")
         val pages = mutableListOf<PageItem>()
@@ -343,25 +511,27 @@ class GroupLeSource(
             val path = match.groupValues[3]
             var fullUrl = when {
                 path.startsWith("http://") || path.startsWith("https://") -> path
+                prefix.isBlank() && path.startsWith("/static/") -> "$pageOrigin$path"
+                prefix.endsWith("/manga/") -> "${server.trimEnd('/')}/${path.trimStart('/')}"
                 else -> "${server.trimEnd('/')}/${prefix.trim('/')}${if (prefix.isNotBlank()) "/" else ""}${path.trimStart('/')}"
             }
             if (!fullUrl.contains("://")) {
                 fullUrl = "https:${if (fullUrl.startsWith("//")) fullUrl else "//$fullUrl"}"
             }
-            // one-way.work returns HTTP 300 redirect stub if token query params are sent; stripping query returns HTTP 200 image!
+            // one-way.work returns HTTP 300 stub if token query params are sent; stripping query returns HTTP 200 image!
             if (fullUrl.contains("one-way.work", ignoreCase = true)) {
                 fullUrl = fullUrl.substringBefore("?")
             }
             fullUrl = fullUrl.replace("//resh", "//h")
-            pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$activeBaseUrl/"))
+            pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$pageOrigin/"))
         }
         return pages
     }
 
     override suspend fun getChapterText(chapter: ChapterItem): List<String> {
-        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=1" }
-        val html = client.getString(url, siteHeaders)
-        val doc = Jsoup.parse(html, activeBaseUrl)
+        val url = chapter.extraRef.ifBlank { "$activeBaseUrl/${chapter.id}?mtr=true" }
+        val (finalUrl, html) = fetchPageFollowingGroupLeRedirects(url)
+        val doc = Jsoup.parse(html, finalUrl)
         val container = doc.selectFirst(".b-chapter-content__main, .b-chapter-content, #chapterText, .chapter-text")
             ?: doc.body()
         container.select("script, style, .ad, .co_ba, .comments").remove()

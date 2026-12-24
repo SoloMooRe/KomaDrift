@@ -54,12 +54,53 @@ enum class MangaGenreFilter(val key: String, val labelRu: String) {
     TRAGEDY("tragedy", "Трагедия")
 }
 
+enum class FilterTriState {
+    NONE,
+    INCLUDE,
+    EXCLUDE;
+
+    fun next(): FilterTriState = when (this) {
+        NONE -> INCLUDE
+        INCLUDE -> EXCLUDE
+        EXCLUDE -> NONE
+    }
+}
+
 data class CatalogFilter(
-    val types: Set<MangaTypeFilter> = emptySet(),
-    val genres: Set<MangaGenreFilter> = emptySet()
+    val includedTypes: Set<MangaTypeFilter> = emptySet(),
+    val excludedTypes: Set<MangaTypeFilter> = emptySet(),
+    val includedGenres: Set<MangaGenreFilter> = emptySet(),
+    val excludedGenres: Set<MangaGenreFilter> = emptySet()
 ) {
-    val isEmpty: Boolean get() = types.isEmpty() && genres.isEmpty()
-    val activeCount: Int get() = types.size + genres.size
+    val isEmpty: Boolean
+        get() = includedTypes.isEmpty() && excludedTypes.isEmpty() &&
+            includedGenres.isEmpty() && excludedGenres.isEmpty()
+    val activeCount: Int
+        get() = includedTypes.size + excludedTypes.size + includedGenres.size + excludedGenres.size
+
+    fun typeState(type: MangaTypeFilter): FilterTriState = when {
+        type in includedTypes -> FilterTriState.INCLUDE
+        type in excludedTypes -> FilterTriState.EXCLUDE
+        else -> FilterTriState.NONE
+    }
+
+    fun genreState(genre: MangaGenreFilter): FilterTriState = when {
+        genre in includedGenres -> FilterTriState.INCLUDE
+        genre in excludedGenres -> FilterTriState.EXCLUDE
+        else -> FilterTriState.NONE
+    }
+
+    fun cycleType(type: MangaTypeFilter): CatalogFilter = when (typeState(type)) {
+        FilterTriState.NONE -> copy(includedTypes = includedTypes + type, excludedTypes = excludedTypes - type)
+        FilterTriState.INCLUDE -> copy(includedTypes = includedTypes - type, excludedTypes = excludedTypes + type)
+        FilterTriState.EXCLUDE -> copy(includedTypes = includedTypes - type, excludedTypes = excludedTypes - type)
+    }
+
+    fun cycleGenre(genre: MangaGenreFilter): CatalogFilter = when (genreState(genre)) {
+        FilterTriState.NONE -> copy(includedGenres = includedGenres + genre, excludedGenres = excludedGenres - genre)
+        FilterTriState.INCLUDE -> copy(includedGenres = includedGenres - genre, excludedGenres = excludedGenres + genre)
+        FilterTriState.EXCLUDE -> copy(includedGenres = includedGenres - genre, excludedGenres = excludedGenres - genre)
+    }
 }
 
 enum class LibraryCategory(val key: String, val labelRu: String) {

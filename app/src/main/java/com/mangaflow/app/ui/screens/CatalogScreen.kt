@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mangaflow.app.data.model.CatalogFilter
 import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.FilterTriState
 import com.mangaflow.app.data.model.MangaGenreFilter
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
@@ -88,6 +90,7 @@ fun CatalogScreen(
         repository.preferences.ranobeLanguage.collectAsState()
     }
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+    val libraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
     val typeSources = remember(contentType) { repository.sourceRegistry.getInfoByType(contentType) }
     val enabledCountForType = remember(enabledSources, typeSources) {
         typeSources.count { it.id in enabledSources }
@@ -142,7 +145,12 @@ fun CatalogScreen(
                     filter = catalogFilter
                 )
                 if (append) {
-                    val merged = (items + result.items).distinctBy { it.uniqueKey }
+                    val combined = (items + result.items).distinctBy { it.uniqueKey }
+                    val merged = if (enabledCountForType > 1) {
+                        repository.groupItemsAcrossSites(combined)
+                    } else {
+                        combined
+                    }
                     val addedNew = merged.size > items.size
                     items = merged
                     sourceErrors = result.sourceErrors
@@ -432,12 +440,22 @@ fun CatalogScreen(
                         } else {
                             item.sourceName
                         }
+                        val syncedLib = remember(item.uniqueKey, item.title, item.altTitle, libraryItems) {
+                            repository.findMatchingLibraryEntry(
+                                uniqueKey = item.uniqueKey,
+                                title = item.title,
+                                altTitle = item.altTitle,
+                                libraryItems = libraryItems,
+                                alternateSources = item.alternateSources
+                            )
+                        }
                         MangaGridCard(
                             title = item.title,
                             coverUrl = item.coverUrl,
                             sourceBadge = sourceLabel,
                             langBadge = item.language.badge,
                             rating = item.rating,
+                            categoryBadge = syncedLib?.category?.labelRu,
                             onClick = {
                                 repository.cacheManga(item)
                                 // Refresh 10-minute TTL right when user opens a title from search/catalog
@@ -510,8 +528,7 @@ fun CatalogScreen(
     }
 
     if (showFilterSheet) {
-        var draftTypes by remember(showFilterSheet) { mutableStateOf(catalogFilter.types) }
-        var draftGenres by remember(showFilterSheet) { mutableStateOf(catalogFilter.genres) }
+        var draftFilter by remember(showFilterSheet) { mutableStateOf(catalogFilter) }
         val safeBottom = LocalSystemBarSafeInsets.current.bottom
 
         ModalBottomSheet(
@@ -523,21 +540,23 @@ fun CatalogScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = safeBottom + 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Настройки и фильтры", style = MaterialTheme.typography.titleMedium)
-                    if (draftTypes.isNotEmpty() || draftGenres.isNotEmpty()) {
-                        TextButton(
-                            onClick = {
-                                draftTypes = emptySet()
-                                draftGenres = emptySet()
-                            }
-                        ) {
+                    Column {
+                        Text("Настройки и фильтры", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "1 клик — искать (зелёный), 2 — убрать (красный), 3 — сброс",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!draftFilter.isEmpty) {
+                        TextButton(onClick = { draftFilter = CatalogFilter() }) {
                             Text("Сбросить", fontSize = 12.5.sp)
                         }
                     }
@@ -554,19 +573,16 @@ fun CatalogScreen(
                 ) {
                     if (contentType == ContentType.MANGA) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Тип манги", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Тип", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 MangaTypeFilter.entries.forEach { type ->
-                                    val selected = type in draftTypes
-                                    CompactChip(
+                                    TriStateFilterChip(
                                         label = type.labelRu,
-                                        selected = selected,
-                                        onClick = {
-                                            draftTypes = if (selected) draftTypes - type else draftTypes + type
-                                        }
+                                        state = draftFilter.typeState(type),
+                                        onClick = { draftFilter = draftFilter.cycleType(type) }
                                     )
                                 }
                             }
@@ -580,13 +596,10 @@ fun CatalogScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             MangaGenreFilter.entries.forEach { genre ->
-                                val selected = genre in draftGenres
-                                CompactChip(
+                                TriStateFilterChip(
                                     label = genre.labelRu,
-                                    selected = selected,
-                                    onClick = {
-                                        draftGenres = if (selected) draftGenres - genre else draftGenres + genre
-                                    }
+                                    state = draftFilter.genreState(genre),
+                                    onClick = { draftFilter = draftFilter.cycleGenre(genre) }
                                 )
                             }
                         }
@@ -621,8 +634,7 @@ fun CatalogScreen(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            draftTypes = emptySet()
-                            draftGenres = emptySet()
+                            draftFilter = CatalogFilter()
                             catalogFilter = CatalogFilter()
                             repository.clearCatalogCache(contentType)
                             showFilterSheet = false
@@ -633,9 +645,8 @@ fun CatalogScreen(
                     }
                     Button(
                         onClick = {
-                            val nextFilter = CatalogFilter(types = draftTypes, genres = draftGenres)
-                            val changed = nextFilter != catalogFilter
-                            catalogFilter = nextFilter
+                            val changed = draftFilter != catalogFilter
+                            catalogFilter = draftFilter
                             showFilterSheet = false
                             if (!changed) {
                                 repository.clearCatalogCache(contentType)
@@ -648,6 +659,59 @@ fun CatalogScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TriStateFilterChip(
+    label: String,
+    state: FilterTriState,
+    onClick: () -> Unit
+) {
+    val includeGreen = Color(0xFF2ECC71)
+    val excludeRed = Color(0xFFFF4D67)
+    val bg = when (state) {
+        FilterTriState.NONE -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        FilterTriState.INCLUDE -> includeGreen.copy(alpha = 0.22f)
+        FilterTriState.EXCLUDE -> excludeRed.copy(alpha = 0.22f)
+    }
+    val fg = when (state) {
+        FilterTriState.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
+        FilterTriState.INCLUDE -> includeGreen
+        FilterTriState.EXCLUDE -> excludeRed
+    }
+    val border = when (state) {
+        FilterTriState.NONE -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+        FilterTriState.INCLUDE -> includeGreen.copy(alpha = 0.85f)
+        FilterTriState.EXCLUDE -> excludeRed.copy(alpha = 0.85f)
+    }
+    val prefix = when (state) {
+        FilterTriState.NONE -> ""
+        FilterTriState.INCLUDE -> "+ "
+        FilterTriState.EXCLUDE -> "− "
+    }
+
+    Surface(
+        color = bg,
+        contentColor = fg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .height(29.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 9.dp)
+        ) {
+            Text(
+                text = "$prefix$label",
+                fontSize = 11.5.sp,
+                fontWeight = if (state == FilterTriState.NONE) FontWeight.Medium else FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }

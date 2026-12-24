@@ -45,44 +45,46 @@ class MangaDexSource(
         MangaLanguage.ALL -> "availableTranslatedLanguage[]=ru&availableTranslatedLanguage[]=en"
     }
 
+    private fun mapTagId(g: MangaGenreFilter): String? = when (g) {
+        MangaGenreFilter.ACTION -> "391b0423-d847-456f-aff0-8b0cfc03066b"
+        MangaGenreFilter.FANTASY -> "cdc58593-87dd-415e-bbc0-2ec27bf404cc"
+        MangaGenreFilter.ADVENTURE -> "87cc87cd-a395-47af-b27a-93258283bbc6"
+        MangaGenreFilter.ROMANCE -> "423e2eae-a7a2-4a8b-ac03-a8351462d71d"
+        MangaGenreFilter.COMEDY -> "4d32cc48-9f00-4cca-9b5a-a839f0764984"
+        MangaGenreFilter.DRAMA -> "b9af3a63-f058-46de-a9a0-e0c13906197a"
+        MangaGenreFilter.MARTIAL_ARTS -> "799c202e-7daa-44eb-9cf7-8a3c0441531e"
+        MangaGenreFilter.ISEKAI -> "ace04997-f6bd-436e-b261-779182193d3d"
+        MangaGenreFilter.SCHOOL -> "caaa44eb-cd40-4177-b930-79d3ef2afe87"
+        MangaGenreFilter.SLICE_OF_LIFE -> "e5301a23-ebd9-49dd-a0cb-2add944c7fe9"
+        MangaGenreFilter.PSYCHOLOGY -> "3b60b75c-a2d7-4860-ab56-05f391bb889c"
+        MangaGenreFilter.DETECTIVE, MangaGenreFilter.MYSTERY -> "ee968100-4191-4968-93d3-f82d72be7e46"
+        MangaGenreFilter.THRILLER -> "07251805-a27e-4d59-b488-f0bfbec15168"
+        MangaGenreFilter.HORROR -> "cdad7e68-1419-41dd-bdce-27753074a640"
+        MangaGenreFilter.SCIFI -> "256c8bd9-4904-4360-bf4f-508a76d67183"
+        MangaGenreFilter.SUPERNATURAL -> "eabc5b4c-6aff-42f3-b657-3e90cbd00b75"
+        MangaGenreFilter.HISTORY -> "33771934-028e-4cb3-8744-691e866a923e"
+        MangaGenreFilter.SPORT -> "69964a64-2f90-4d33-beeb-f3ed2875eb4c"
+        MangaGenreFilter.HAREM -> "aafb99c1-7f60-43fa-b75f-fc9502ce29c7"
+        MangaGenreFilter.TRAGEDY -> "f8f62932-27da-4fe4-8ee1-6779a8c5edba"
+        else -> null
+    }
+
     private fun buildFilterParams(filter: CatalogFilter): String {
         if (filter.isEmpty) return ""
         val sb = StringBuilder()
-        filter.types.forEach { t ->
+        fun appendTypeLangs(param: String, t: MangaTypeFilter) {
             when (t) {
-                MangaTypeFilter.MANGA -> sb.append("&originalLanguage[]=ja")
-                MangaTypeFilter.MANHWA -> sb.append("&originalLanguage[]=ko")
-                MangaTypeFilter.MANHUA -> sb.append("&originalLanguage[]=zh&originalLanguage[]=zh-hk")
-                MangaTypeFilter.COMICS, MangaTypeFilter.OEL -> sb.append("&originalLanguage[]=en")
-                MangaTypeFilter.RUMANGA -> sb.append("&originalLanguage[]=ru")
+                MangaTypeFilter.MANGA -> sb.append("&$param=ja")
+                MangaTypeFilter.MANHWA -> sb.append("&$param=ko")
+                MangaTypeFilter.MANHUA -> sb.append("&$param=zh&$param=zh-hk")
+                MangaTypeFilter.COMICS, MangaTypeFilter.OEL -> sb.append("&$param=en")
+                MangaTypeFilter.RUMANGA -> sb.append("&$param=ru")
             }
         }
-        filter.genres.forEach { g ->
-            val tagId = when (g) {
-                MangaGenreFilter.ACTION -> "391b0423-d847-456f-aff0-8b0cfc03066b"
-                MangaGenreFilter.FANTASY -> "cdc58593-87dd-415e-bbc0-2ec27bf404cc"
-                MangaGenreFilter.ADVENTURE -> "87cc87cd-a395-47af-b27a-93258283bbc6"
-                MangaGenreFilter.ROMANCE -> "423e2eae-a7a2-4a8b-ac03-a8351462d71d"
-                MangaGenreFilter.COMEDY -> "4d32cc48-9f00-4cca-9b5a-a839f0764984"
-                MangaGenreFilter.DRAMA -> "b9af3a63-f058-46de-a9a0-e0c13906197a"
-                MangaGenreFilter.MARTIAL_ARTS -> "799c202e-7daa-44eb-9cf7-8a3c0441531e"
-                MangaGenreFilter.ISEKAI -> "ace04997-f6bd-436e-b261-779182193d3d"
-                MangaGenreFilter.SCHOOL -> "caaa44eb-cd40-4177-b930-79d3ef2afe87"
-                MangaGenreFilter.SLICE_OF_LIFE -> "e5301a23-ebd9-49dd-a0cb-2add944c7fe9"
-                MangaGenreFilter.PSYCHOLOGY -> "3b60b75c-a2d7-4860-ab56-05f391bb889c"
-                MangaGenreFilter.DETECTIVE, MangaGenreFilter.MYSTERY -> "ee968100-4191-4968-93d3-f82d72be7e46"
-                MangaGenreFilter.THRILLER -> "07251805-a27e-4d59-b488-f0bfbec15168"
-                MangaGenreFilter.HORROR -> "cdad7e68-1419-41dd-bdce-27753074a640"
-                MangaGenreFilter.SCIFI -> "256c8bd9-4904-4360-bf4f-508a76d67183"
-                MangaGenreFilter.SUPERNATURAL -> "eabc5b4c-6aff-42f3-b657-3e90cbd00b75"
-                MangaGenreFilter.HISTORY -> "33771934-028e-4cb3-8744-691e866a923e"
-                MangaGenreFilter.SPORT -> "69964a64-2f90-4d33-beeb-f3ed2875eb4c"
-                MangaGenreFilter.HAREM -> "aafb99c1-7f60-43fa-b75f-fc9502ce29c7"
-                MangaGenreFilter.TRAGEDY -> "f8f62932-27da-4fe4-8ee1-6779a8c5edba"
-                else -> null
-            }
-            if (tagId != null) sb.append("&includedTags[]=").append(tagId)
-        }
+        filter.includedTypes.forEach { appendTypeLangs("originalLanguage[]", it) }
+        filter.excludedTypes.forEach { appendTypeLangs("excludedOriginalLanguage[]", it) }
+        filter.includedGenres.forEach { mapTagId(it)?.let { id -> sb.append("&includedTags[]=").append(id) } }
+        filter.excludedGenres.forEach { mapTagId(it)?.let { id -> sb.append("&excludedTags[]=").append(id) } }
         return sb.toString()
     }
 

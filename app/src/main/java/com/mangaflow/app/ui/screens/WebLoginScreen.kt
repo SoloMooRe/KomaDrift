@@ -3,6 +3,8 @@ package com.mangaflow.app.ui.screens
 import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -89,7 +92,7 @@ fun WebLoginScreen(
                     if (typeof window.current_user_id !== 'undefined' && window.current_user_id) {
                         result.domLoggedIn = true;
                     }
-                    var hasLogout = document.querySelector('a[href*="logout"], a[href*="logoff"], a[href*="signout"], button[data-logout]') !== null;
+                    var hasLogout = document.querySelector('a[href*="logout"], a[href*="logoff"], a[href*="signout"], a[href*="action=logout"], button[data-logout]') !== null;
                     var hasLoginInput = document.querySelector('input[type="password"]') !== null;
                     if (hasLogout && !hasLoginInput) {
                         result.domLoggedIn = true;
@@ -209,6 +212,12 @@ fun WebLoginScreen(
                 }
             },
             actions = {
+                IconButton(
+                    onClick = { webViewRef?.reload() },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Обновить", modifier = Modifier.size(19.dp))
+                }
                 Button(
                     enabled = !verifying,
                     onClick = { verifyAndSaveSession() },
@@ -256,19 +265,41 @@ fun WebLoginScreen(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    isFocusable = true
+                    isFocusableInTouchMode = true
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     settings.userAgentString = NetworkConstants.USER_AGENT
-                    webViewClient = WebViewClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean = false
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            CookieManager.getInstance().flush()
+                        }
+                    }
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             progress = newProgress
                         }
                     }
                     loadUrl(sourceInfo?.loginUrl ?: "https://mangalib.me")
+                    requestFocus()
                     webViewRef = this
                 }
             }

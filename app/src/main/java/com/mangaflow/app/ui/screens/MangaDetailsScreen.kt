@@ -100,7 +100,8 @@ fun MangaDetailsScreen(
     val selectedGlobalLang by repository.preferences.selectedLanguage.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     var activeMangaKey by remember(mangaKey) { mutableStateOf(mangaKey) }
-    val libraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
+    val allLibraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val directLibraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
     val progressList by repository.observeProgressForManga(activeMangaKey).collectAsState(initial = emptyList())
     val downloadedList by repository.observeDownloadsForManga(activeMangaKey).collectAsState(initial = emptyList())
     val activeTasks by repository.downloadManager.activeTasks.collectAsState()
@@ -122,6 +123,18 @@ fun MangaDetailsScreen(
     var showTranslatorSheet by remember { mutableStateOf(false) }
     var showSourceSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
+
+    // Cross-site synced Library status (matches by uniqueKey OR same original/main title!)
+    val libraryEntity = remember(directLibraryEntity, allLibraryItems, details, activeMangaKey, sourceVariants) {
+        val dManga = details?.manga ?: repository.getCachedManga(activeMangaKey)
+        repository.findMatchingLibraryEntry(
+            uniqueKey = activeMangaKey,
+            title = dManga?.title.orEmpty(),
+            altTitle = dManga?.altTitle.orEmpty(),
+            libraryItems = allLibraryItems,
+            alternateSources = sourceVariants
+        ) ?: directLibraryEntity
+    }
 
     val readChapterIds = remember(progressList) {
         progressList.filter { it.isRead }.map { it.chapterId }.toSet()
@@ -145,35 +158,39 @@ fun MangaDetailsScreen(
                 primaryError = e
             }
 
-            if (primaryDetails != null && primaryDetails.chapters.isNotEmpty()) {
+            val primaryHasFreeChapters = primaryDetails != null && primaryDetails.chapters.any { !it.isPaid }
+            val primaryAllPaid = primaryDetails != null && primaryDetails.chapters.isNotEmpty() && !primaryHasFreeChapters
+
+            if (primaryHasFreeChapters) {
                 activeMangaKey = targetKey
                 details = primaryDetails
                 val known = repository.getGroupedVariants(targetKey)
-                sourceVariants = if (known.isNotEmpty()) known else listOf(primaryDetails.manga)
+                sourceVariants = if (known.isNotEmpty()) known else listOf(primaryDetails!!.manga)
                 isLoading = false
                 return@launch
             }
 
-            // Automatic fallback when current site fails or has 0 chapters!
+            // Automatic fallback when current site fails, has 0 chapters, OR ALL chapters are paid!
             if (autoFallback && !offlineOnly) {
                 val baseManga = primaryDetails?.manga
                     ?: repository.getCachedManga(targetKey)
                     ?: sourceVariants.firstOrNull { it.uniqueKey == targetKey }
                 if (baseManga != null) {
+                    val reasonText = if (primaryAllPaid) "главы платные" else "нет глав"
                     val triedIds = mutableSetOf(baseManga.sourceId)
-                    var candidates = repository.getGroupedVariants(targetKey).filter { it.sourceId !in triedIds }
+                    val groupedCandidates = repository.getGroupedVariants(targetKey).filter { it.sourceId !in triedIds }
 
                     // 1. Try already-grouped variants first
-                    for (cand in candidates) {
+                    for (cand in groupedCandidates) {
                         triedIds.add(cand.sourceId)
                         try {
                             repository.cacheManga(cand)
                             val altDetails = repository.getMangaDetails(cand.uniqueKey, selectedGlobalLang)
-                            if (altDetails.chapters.isNotEmpty()) {
+                            if (altDetails.chapters.any { !it.isPaid }) {
                                 activeMangaKey = cand.uniqueKey
                                 details = altDetails
                                 sourceVariants = repository.getGroupedVariants(cand.uniqueKey)
-                                fallbackNotice = "На ${baseManga.sourceName} нет глав — автоматически выбран ${cand.sourceName}"
+                                fallbackNotice = "На ${baseManga.sourceName} $reasonText — автоматически выбран ${cand.sourceName}"
                                 isLoading = false
                                 return@launch
                             }
@@ -181,7 +198,7 @@ fun MangaDetailsScreen(
                         }
                     }
 
-                    // 2. Search other enabled sites automatically for the same title
+                    // 2. Search other enabled sites automatically for the same title with free chapters
                     val discovered = repository.findAlternativeSources(baseManga, selectedGlobalLang)
                     sourceVariants = discovered
                     for (cand in discovered) {
@@ -190,10 +207,10 @@ fun MangaDetailsScreen(
                         try {
                             repository.cacheManga(cand)
                             val altDetails = repository.getMangaDetails(cand.uniqueKey, selectedGlobalLang)
-                            if (altDetails.chapters.isNotEmpty()) {
+                            if (altDetails.chapters.any { !it.isPaid }) {
                                 activeMangaKey = cand.uniqueKey
                                 details = altDetails
-                                fallbackNotice = "На ${baseManga.sourceName} нет глав — автоматически выбран ${cand.sourceName}"
+                                fallbackNotice = "На ${baseManga.sourceName} $reasonText — автоматически выбран ${cand.sourceName}"
                                 isLoading = false
                                 return@launch
                             }
@@ -203,7 +220,7 @@ fun MangaDetailsScreen(
                 }
             }
 
-            // Fallback didn't find chapters either — display primary result or error
+            // Fallback didn't find free chapters either — display primary result or error
             activeMangaKey = targetKey
             if (primaryDetails != null) {
                 details = primaryDetails
@@ -476,6 +493,62 @@ fun MangaDetailsScreen(
                                 }
                             }
 
+                            val paidCount = remember(d.chapters) { d.chapters.count { it.isPaid } }
+                            val allPaid = d.chapters.isNotEmpty() && paidCount == d.chapters.size
+                            if (paidCount > 0) {
+                                Surface(
+                                    color = AmberWarn.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = AmberWarn,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (allPaid) {
+                                                "Все главы на ${d.manga.sourceName} платные ($paidCount гл.)"
+                                            } else {
+                                                "На ${d.manga.sourceName} есть платные главы ($paidCount из ${d.chapters.size})"
+                                            },
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (!offlineOnly) {
+                                            TextButton(
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                onClick = {
+                                                    showSourceSheet = true
+                                                    if (sourceVariants.size <= 1 && !isSearchingSources) {
+                                                        scope.launch {
+                                                            isSearchingSources = true
+                                                            try {
+                                                                sourceVariants = repository.findAlternativeSources(d.manga, selectedGlobalLang)
+                                                            } finally {
+                                                                isSearchingSources = false
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                Text("Другой сайт", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (!offlineOnly) {
                                 OutlinedButton(
                                     onClick = {
@@ -674,6 +747,13 @@ fun MangaDetailsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(chapter.language.badge, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        if (chapter.isPaid) {
+                                            SmallBadge(
+                                                text = "Платная",
+                                                containerColor = AmberWarn.copy(alpha = 0.22f),
+                                                contentColor = AmberWarn
+                                            )
+                                        }
                                         if (isRead) {
                                             SmallBadge(
                                                 text = "Прочитано",
@@ -757,7 +837,15 @@ fun MangaDetailsScreen(
         CategoryPickerSheet(
             currentCategory = libraryEntity?.takeIf { it.inLibrary }?.category,
             onSelectCategory = { cat -> scope.launch { repository.saveToLibrary(details!!, cat) } },
-            onRemove = { scope.launch { repository.removeFromLibrary(activeMangaKey) } },
+            onRemove = {
+                scope.launch {
+                    repository.removeFromLibrarySynced(
+                        uniqueKey = activeMangaKey,
+                        title = details!!.manga.title,
+                        altTitle = details!!.manga.altTitle
+                    )
+                }
+            },
             onDismiss = { showCategorySheet = false }
         )
     }
