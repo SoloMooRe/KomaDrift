@@ -36,7 +36,9 @@ import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -51,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.DownloadStatus
 import com.mangaflow.app.data.model.MangaDetails
+import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CategoryPickerSheet
@@ -94,21 +98,29 @@ fun MangaDetailsScreen(
     onOpenReader: (mangaKey: String, chapterId: String) -> Unit
 ) {
     val selectedGlobalLang by repository.preferences.selectedLanguage.collectAsState()
-    val libraryEntity by repository.observeLibraryManga(mangaKey).collectAsState(initial = null)
-    val progressList by repository.observeProgressForManga(mangaKey).collectAsState(initial = emptyList())
-    val downloadedList by repository.observeDownloadsForManga(mangaKey).collectAsState(initial = emptyList())
+    val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+    var activeMangaKey by remember(mangaKey) { mutableStateOf(mangaKey) }
+    val libraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
+    val progressList by repository.observeProgressForManga(activeMangaKey).collectAsState(initial = emptyList())
+    val downloadedList by repository.observeDownloadsForManga(activeMangaKey).collectAsState(initial = emptyList())
     val activeTasks by repository.downloadManager.activeTasks.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var details by remember { mutableStateOf<MangaDetails?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var details by remember(mangaKey) { mutableStateOf<MangaDetails?>(null) }
+    var sourceVariants by remember(mangaKey) {
+        mutableStateOf<List<MangaItem>>(repository.getGroupedVariants(mangaKey))
+    }
+    var fallbackNotice by remember(mangaKey) { mutableStateOf<String?>(null) }
+    var isSearchingSources by remember(mangaKey) { mutableStateOf(false) }
+    var isLoading by remember(mangaKey) { mutableStateOf(true) }
+    var errorMsg by remember(mangaKey) { mutableStateOf<String?>(null) }
     var expandDescription by remember { mutableStateOf(false) }
     var reverseOrder by remember { mutableStateOf(false) }
     var chapterLangFilter by remember { mutableStateOf(MangaLanguage.ALL) }
     var selectedTranslator by remember { mutableStateOf<String?>(null) } // null = Все переводчики
     var showCategorySheet by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
+    var showSourceSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
 
     val readChapterIds = remember(progressList) {
@@ -118,21 +130,96 @@ fun MangaDetailsScreen(
         downloadedList.map { it.chapterKey }.toSet()
     }
 
-    fun loadDetails() {
+    fun loadDetails(targetKey: String = activeMangaKey, autoFallback: Boolean = false) {
         scope.launch {
             isLoading = true
             errorMsg = null
+            if (!autoFallback) fallbackNotice = null
+            selectedTranslator = null
+
+            var primaryDetails: MangaDetails? = null
+            var primaryError: Exception? = null
             try {
-                details = repository.getMangaDetails(mangaKey, selectedGlobalLang)
+                primaryDetails = repository.getMangaDetails(targetKey, selectedGlobalLang)
             } catch (e: Exception) {
-                errorMsg = e.message ?: "Не удалось загрузить информацию"
-            } finally {
-                isLoading = false
+                primaryError = e
             }
+
+            if (primaryDetails != null && primaryDetails.chapters.isNotEmpty()) {
+                activeMangaKey = targetKey
+                details = primaryDetails
+                val known = repository.getGroupedVariants(targetKey)
+                sourceVariants = if (known.isNotEmpty()) known else listOf(primaryDetails.manga)
+                isLoading = false
+                return@launch
+            }
+
+            // Automatic fallback when current site fails or has 0 chapters!
+            if (autoFallback && !offlineOnly) {
+                val baseManga = primaryDetails?.manga
+                    ?: repository.getCachedManga(targetKey)
+                    ?: sourceVariants.firstOrNull { it.uniqueKey == targetKey }
+                if (baseManga != null) {
+                    val triedIds = mutableSetOf(baseManga.sourceId)
+                    var candidates = repository.getGroupedVariants(targetKey).filter { it.sourceId !in triedIds }
+
+                    // 1. Try already-grouped variants first
+                    for (cand in candidates) {
+                        triedIds.add(cand.sourceId)
+                        try {
+                            repository.cacheManga(cand)
+                            val altDetails = repository.getMangaDetails(cand.uniqueKey, selectedGlobalLang)
+                            if (altDetails.chapters.isNotEmpty()) {
+                                activeMangaKey = cand.uniqueKey
+                                details = altDetails
+                                sourceVariants = repository.getGroupedVariants(cand.uniqueKey)
+                                fallbackNotice = "На ${baseManga.sourceName} нет глав — автоматически выбран ${cand.sourceName}"
+                                isLoading = false
+                                return@launch
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    // 2. Search other enabled sites automatically for the same title
+                    val discovered = repository.findAlternativeSources(baseManga, selectedGlobalLang)
+                    sourceVariants = discovered
+                    for (cand in discovered) {
+                        if (cand.sourceId in triedIds) continue
+                        triedIds.add(cand.sourceId)
+                        try {
+                            repository.cacheManga(cand)
+                            val altDetails = repository.getMangaDetails(cand.uniqueKey, selectedGlobalLang)
+                            if (altDetails.chapters.isNotEmpty()) {
+                                activeMangaKey = cand.uniqueKey
+                                details = altDetails
+                                fallbackNotice = "На ${baseManga.sourceName} нет глав — автоматически выбран ${cand.sourceName}"
+                                isLoading = false
+                                return@launch
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+
+            // Fallback didn't find chapters either — display primary result or error
+            activeMangaKey = targetKey
+            if (primaryDetails != null) {
+                details = primaryDetails
+                if (sourceVariants.none { it.uniqueKey == primaryDetails.manga.uniqueKey }) {
+                    sourceVariants = (sourceVariants + primaryDetails.manga).distinctBy { it.sourceId }
+                }
+            } else {
+                errorMsg = primaryError?.message ?: "Не удалось загрузить информацию"
+            }
+            isLoading = false
         }
     }
 
-    LaunchedEffect(mangaKey) { loadDetails() }
+    LaunchedEffect(mangaKey) {
+        loadDetails(targetKey = mangaKey, autoFallback = true)
+    }
 
     val translatorsWithCounts = remember(details) {
         details?.chapters.orEmpty()
@@ -188,7 +275,7 @@ fun MangaDetailsScreen(
         floatingActionButton = {
             if (continueChapter != null) {
                 ExtendedFloatingActionButton(
-                    onClick = { onOpenReader(mangaKey, continueChapter.id) },
+                    onClick = { onOpenReader(activeMangaKey, continueChapter.id) },
                     icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     text = {
                         Text(
@@ -229,7 +316,7 @@ fun MangaDetailsScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(errorMsg!!, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { loadDetails() }) { Text("Повторить") }
+                        Button(onClick = { loadDetails(activeMangaKey, autoFallback = true) }) { Text("Повторить") }
                     }
                 }
             }
@@ -374,6 +461,56 @@ fun MangaDetailsScreen(
                                 }
                             }
 
+                            if (!fallbackNotice.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = fallbackNotice!!,
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            if (!offlineOnly) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showSourceSheet = true
+                                        if (sourceVariants.size <= 1 && !isSearchingSources) {
+                                            scope.launch {
+                                                isSearchingSources = true
+                                                try {
+                                                    sourceVariants = repository.findAlternativeSources(d.manga, selectedGlobalLang)
+                                                } finally {
+                                                    isSearchingSources = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (sourceVariants.size > 1) {
+                                            "Сайт: ${d.manga.sourceName} (доступно ${sourceVariants.size})"
+                                        } else {
+                                            "Сайт: ${d.manga.sourceName} • Выбрать другой"
+                                        },
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
                             if (hasMultipleTranslators) {
                                 OutlinedButton(
                                     onClick = { showTranslatorSheet = true },
@@ -489,7 +626,7 @@ fun MangaDetailsScreen(
                                         if (isLastRead) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                                         else MaterialTheme.colorScheme.surface.copy(alpha = 0f)
                                     )
-                                    .clickable { onOpenReader(mangaKey, chapter.id) }
+                                    .clickable { onOpenReader(activeMangaKey, chapter.id) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -620,9 +757,103 @@ fun MangaDetailsScreen(
         CategoryPickerSheet(
             currentCategory = libraryEntity?.takeIf { it.inLibrary }?.category,
             onSelectCategory = { cat -> scope.launch { repository.saveToLibrary(details!!, cat) } },
-            onRemove = { scope.launch { repository.removeFromLibrary(mangaKey) } },
+            onRemove = { scope.launch { repository.removeFromLibrary(activeMangaKey) } },
             onDismiss = { showCategorySheet = false }
         )
+    }
+
+    if (showSourceSheet && details != null) {
+        val currentManga = details!!.manga
+        ModalBottomSheet(
+            onDismissRequest = { showSourceSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = safeBottom + 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Выбрать сайт для чтения",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    TextButton(
+                        enabled = !isSearchingSources,
+                        onClick = {
+                            scope.launch {
+                                isSearchingSources = true
+                                try {
+                                    sourceVariants = repository.findAlternativeSources(currentManga, selectedGlobalLang)
+                                } finally {
+                                    isSearchingSources = false
+                                }
+                            }
+                        }
+                    ) {
+                        if (isSearchingSources) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Поиск...", fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Найти ещё", fontSize = 12.sp)
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                val displayVariants = remember(sourceVariants, currentManga) {
+                    if (sourceVariants.any { it.sourceId == currentManga.sourceId }) {
+                        sourceVariants
+                    } else {
+                        listOf(currentManga) + sourceVariants
+                    }
+                }
+
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(displayVariants, key = { it.uniqueKey }) { variant ->
+                        val isCurrent = variant.uniqueKey == activeMangaKey || variant.sourceId == currentManga.sourceId
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = variant.sourceName,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = variant.title,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            trailingContent = {
+                                if (isCurrent) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            },
+                            modifier = Modifier.clickable {
+                                showSourceSheet = false
+                                if (!isCurrent) {
+                                    repository.cacheManga(variant)
+                                    loadDetails(targetKey = variant.uniqueKey, autoFallback = false)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showTranslatorSheet && hasMultipleTranslators) {

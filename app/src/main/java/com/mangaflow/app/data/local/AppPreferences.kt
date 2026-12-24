@@ -24,6 +24,8 @@ class AppPreferences(context: Context) {
         "mangalib",
         "remanga",
         "mangabuff",
+        "senkuro",
+        "comx",
         "readmanga",
         "seimanga",
         "selfmanga",
@@ -42,7 +44,7 @@ class AppPreferences(context: Context) {
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff",
+        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff", "senkuro", "comx",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -97,6 +99,7 @@ class AppPreferences(context: Context) {
     private fun loadEnabledSources(): Set<String> {
         val migrated = prefs.getBoolean(KEY_V2_SOURCES_MIGRATED, false)
         val mangabuffMigrated = prefs.getBoolean(KEY_V3_MANGABUFF_MIGRATED, false)
+        val senkuroComxMigrated = prefs.getBoolean(KEY_V4_SENKURO_COMX_MIGRATED, false)
         val stored = prefs.getStringSet(KEY_ENABLED_SOURCES, null)?.toMutableSet()
         if (stored == null) {
             val defaults = defaultEnabledMangaSources + defaultEnabledRanobeSources
@@ -104,6 +107,7 @@ class AppPreferences(context: Context) {
                 .putStringSet(KEY_ENABLED_SOURCES, defaults)
                 .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
                 .putBoolean(KEY_V3_MANGABUFF_MIGRATED, true)
+                .putBoolean(KEY_V4_SENKURO_COMX_MIGRATED, true)
                 .apply()
             return defaults
         }
@@ -118,11 +122,17 @@ class AppPreferences(context: Context) {
             stored.add("mangabuff")
             dirty = true
         }
+        if (!senkuroComxMigrated) {
+            stored.add("senkuro")
+            stored.add("comx")
+            dirty = true
+        }
         if (dirty) {
             prefs.edit()
                 .putStringSet(KEY_ENABLED_SOURCES, stored)
                 .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
                 .putBoolean(KEY_V3_MANGABUFF_MIGRATED, true)
+                .putBoolean(KEY_V4_SENKURO_COMX_MIGRATED, true)
                 .apply()
         }
         return stored.toSet()
@@ -269,6 +279,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ENABLED_SOURCES = "enabled_sources"
         private const val KEY_V2_SOURCES_MIGRATED = "v2_sources_migrated"
         private const val KEY_V3_MANGABUFF_MIGRATED = "v3_mangabuff_migrated"
+        private const val KEY_V4_SENKURO_COMX_MIGRATED = "v4_senkuro_comx_migrated"
         private const val KEY_LANGUAGE = "manga_language"
         private const val KEY_RANOBE_LANGUAGE = "ranobe_language"
         private const val KEY_READER_MODE = "reader_mode"

@@ -78,6 +78,12 @@ class NetworkModule(
             host.contains("mangabuff.ru") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangabuff.ru/")
             }
+            host.contains("senkuro.me") || host.contains("senkuro.net") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://senkuro.me/")
+            }
+            host.contains("com-x.life") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
+            }
             host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
             }

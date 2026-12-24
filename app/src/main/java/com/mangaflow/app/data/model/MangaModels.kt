@@ -128,10 +128,20 @@ data class MangaItem(
     val contentType: ContentType = ContentType.MANGA,
     val rating: String = "",
     val status: String = "",
-    val extraRef: String = ""
+    val extraRef: String = "",
+    val alternateSources: List<MangaItem> = emptyList()
 ) {
     val uniqueKey: String get() = "$sourceId::$id"
 }
+
+data class MangaLibImportResult(
+    val totalImported: Int,
+    val readingCount: Int,
+    val plannedCount: Int,
+    val completedCount: Int,
+    val droppedCount: Int,
+    val favoritesAsCompleted: Int
+)
 
 data class MangaDetails(
     val manga: MangaItem,

@@ -427,10 +427,15 @@ fun CatalogScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(items, key = { it.uniqueKey }) { item ->
+                        val sourceLabel = if (item.alternateSources.size > 1) {
+                            "${item.sourceName} +${item.alternateSources.size - 1}"
+                        } else {
+                            item.sourceName
+                        }
                         MangaGridCard(
                             title = item.title,
                             coverUrl = item.coverUrl,
-                            sourceBadge = item.sourceName,
+                            sourceBadge = sourceLabel,
                             langBadge = item.language.badge,
                             rating = item.rating,
                             onClick = {

@@ -1,5 +1,6 @@
 package com.mangaflow.app.data.repository
 
+import com.google.gson.JsonParser
 import com.mangaflow.app.data.download.ChapterDownloadManager
 import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.local.ChapterProgressEntity
@@ -17,12 +18,19 @@ import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.MangaLibImportResult
 import com.mangaflow.app.data.network.WebViewCookieJar
 import com.mangaflow.app.data.source.SourceRegistry
+import com.mangaflow.app.data.source.getString
+import com.mangaflow.app.data.source.obj
+import com.mangaflow.app.data.source.str
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 
 data class CatalogResult(
@@ -46,18 +54,28 @@ class MangaRepository(
     val sourceRegistry: SourceRegistry,
     val downloadManager: ChapterDownloadManager,
     private val cookieJar: WebViewCookieJar,
+    private val okHttpClient: OkHttpClient,
     private val libraryDao: LibraryDao,
     private val progressDao: ProgressDao,
     private val downloadDao: DownloadDao
 ) {
     companion object {
         const val CATALOG_CACHE_TTL_MS = 10L * 60L * 1000L
+
+        fun normalizeTitleKey(raw: String): String {
+            if (raw.isBlank()) return ""
+            return raw.lowercase()
+                .replace('ё', 'е')
+                .replace(Regex("[\\p{Punct}\\s_—–·•:;'\"«»()\\[\\]{}!?.,/\\\\|-]+"), "")
+                .trim()
+        }
     }
 
     private val mangaMemoryCache = ConcurrentHashMap<String, MangaItem>()
     private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
     private val chaptersMemoryCache = ConcurrentHashMap<String, List<ChapterItem>>()
     private val catalogCache = ConcurrentHashMap<ContentType, CatalogCacheEntry>()
+    private val titleGroups = ConcurrentHashMap<String, List<MangaItem>>()
 
     fun getValidCatalogCache(
         contentType: ContentType,
@@ -116,11 +134,189 @@ class MangaRepository(
 
     fun cacheManga(manga: MangaItem) {
         mangaMemoryCache[manga.uniqueKey] = manga
+        if (manga.alternateSources.size > 1) {
+            registerTitleGroup(manga.alternateSources)
+        }
     }
 
     fun getCachedManga(uniqueKey: String): MangaItem? = mangaMemoryCache[uniqueKey]
 
     fun getCachedChapters(mangaKey: String): List<ChapterItem> = chaptersMemoryCache[mangaKey].orEmpty()
+
+    fun registerTitleGroup(variants: List<MangaItem>) {
+        val uniqueBySource = variants.distinctBy { it.sourceId }
+        if (uniqueBySource.isEmpty()) return
+        uniqueBySource.forEach { item ->
+            mangaMemoryCache[item.uniqueKey] = item
+            titleGroups[item.uniqueKey] = uniqueBySource
+        }
+    }
+
+    fun getGroupedVariants(uniqueKey: String): List<MangaItem> {
+        val existing = titleGroups[uniqueKey]
+        if (!existing.isNullOrEmpty()) return existing
+        val single = mangaMemoryCache[uniqueKey]
+        return if (single != null) listOf(single) else emptyList()
+    }
+
+    /**
+     * Groups titles from multiple selected sites by their original title (altTitle)
+     * or matching normalized title when original title isn't exposed on catalog cards.
+     */
+    private fun groupByOriginalTitle(items: List<MangaItem>): List<MangaItem> {
+        if (items.size <= 1) return items
+        val groups = mutableListOf<MutableList<MangaItem>>()
+        val keyToGroupIndex = HashMap<String, Int>()
+
+        fun candidateKeys(item: MangaItem): List<String> {
+            val keys = mutableListOf<String>()
+            val orig = normalizeTitleKey(item.altTitle)
+            val main = normalizeTitleKey(item.title)
+            if (orig.length >= 3) keys.add(orig)
+            if (main.length >= 3 && main != orig) keys.add(main)
+            return keys
+        }
+
+        for (item in items) {
+            val keys = candidateKeys(item)
+            var matchedGroupIdx = -1
+            for (k in keys) {
+                val idx = keyToGroupIndex[k]
+                if (idx != null) {
+                    val grp = groups[idx]
+                    // Only merge across different sites (don't collapse distinct works from the same site)
+                    if (grp.none { it.sourceId == item.sourceId }) {
+                        matchedGroupIdx = idx
+                        break
+                    }
+                }
+            }
+            if (matchedGroupIdx >= 0) {
+                val grp = groups[matchedGroupIdx]
+                grp.add(item)
+                keys.forEach { k -> keyToGroupIndex.putIfAbsent(k, matchedGroupIdx) }
+            } else {
+                val newIdx = groups.size
+                groups.add(mutableListOf(item))
+                keys.forEach { k -> keyToGroupIndex.putIfAbsent(k, newIdx) }
+            }
+        }
+
+        return groups.map { members ->
+            if (members.size == 1) {
+                members.first()
+            } else {
+                val primary = members.first()
+                val bestCover = primary.coverUrl.ifBlank {
+                    members.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl.orEmpty()
+                }
+                val bestAlt = primary.altTitle.ifBlank {
+                    members.firstOrNull { it.altTitle.isNotBlank() }?.altTitle.orEmpty()
+                }
+                val bestRating = primary.rating.ifBlank {
+                    members.firstOrNull { it.rating.isNotBlank() }?.rating.orEmpty()
+                }
+                val cleanMembers = members.map { it.copy(alternateSources = emptyList()) }
+                val mergedPrimary = primary.copy(
+                    coverUrl = bestCover,
+                    altTitle = bestAlt,
+                    rating = bestRating,
+                    alternateSources = cleanMembers
+                )
+                registerTitleGroup(cleanMembers)
+                mangaMemoryCache[mergedPrimary.uniqueKey] = mergedPrimary
+                mergedPrimary
+            }
+        }
+    }
+
+    /**
+     * Searches other enabled sites for the same title (by original/main title)
+     * so the user can switch sites or automatically fall back when a site has 0 chapters.
+     */
+    suspend fun findAlternativeSources(
+        baseManga: MangaItem,
+        language: MangaLanguage
+    ): List<MangaItem> = coroutineScope {
+        val currentGroup = getGroupedVariants(baseManga.uniqueKey).toMutableList()
+        if (currentGroup.none { it.sourceId == baseManga.sourceId }) {
+            currentGroup.add(0, baseManga)
+        }
+        val alreadyHave = currentGroup.map { it.sourceId }.toSet()
+
+        val enabledIds = preferences.enabledSources.value
+        val candidateSources = sourceRegistry.sources.filter { src ->
+            src.info.contentType == baseManga.contentType &&
+                src.info.id !in alreadyHave &&
+                (src.info.id in enabledIds || src.info.id in setOf("mangalib", "remanga", "mangabuff", "senkuro", "readmanga"))
+        }
+
+        val targetKeys = buildSet {
+            normalizeTitleKey(baseManga.altTitle).takeIf { it.length >= 3 }?.let { add(it) }
+            normalizeTitleKey(baseManga.title).takeIf { it.length >= 3 }?.let { add(it) }
+        }
+        if (targetKeys.isEmpty() || candidateSources.isEmpty()) {
+            return@coroutineScope currentGroup.distinctBy { it.sourceId }
+        }
+
+        val searchQueries = listOf(baseManga.title.trim(), baseManga.altTitle.trim())
+            .filter { it.length >= 2 }
+            .distinct()
+
+        val found = candidateSources.map { src ->
+            async {
+                val queryForSource = if (MangaLanguage.RU in src.info.languages) {
+                    searchQueries.firstOrNull() ?: return@async null
+                } else {
+                    baseManga.altTitle.trim().takeIf { it.length >= 2 } ?: searchQueries.firstOrNull() ?: return@async null
+                }
+                val searchLang = if (MangaLanguage.RU in src.info.languages) MangaLanguage.RU else MangaLanguage.EN
+                try {
+                    val primaryHits = src.search(queryForSource, searchLang, 1)
+                    val match1 = pickBestTitleMatch(primaryHits, targetKeys)
+                    if (match1 != null) return@async match1
+                    val secondQuery = searchQueries.firstOrNull { it != queryForSource }
+                    if (secondQuery != null) {
+                        val secondHits = src.search(secondQuery, searchLang, 1)
+                        return@async pickBestTitleMatch(secondHits, targetKeys)
+                    }
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        val combined = (currentGroup + found).distinctBy { it.sourceId }
+        registerTitleGroup(combined)
+        combined
+    }
+
+    private fun pickBestTitleMatch(candidates: List<MangaItem>, targetKeys: Set<String>): MangaItem? {
+        // 1. Exact normalized match on original or main title
+        for (c in candidates) {
+            val cOrig = normalizeTitleKey(c.altTitle)
+            val cMain = normalizeTitleKey(c.title)
+            if ((cOrig.isNotBlank() && cOrig in targetKeys) || (cMain.isNotBlank() && cMain in targetKeys)) {
+                return c
+            }
+        }
+        // 2. Strong prefix/containment match (e.g. subtitle suffix differences)
+        for (c in candidates) {
+            val cKeys = listOf(normalizeTitleKey(c.altTitle), normalizeTitleKey(c.title)).filter { it.length >= 5 }
+            for (ck in cKeys) {
+                for (tk in targetKeys) {
+                    if (tk.length < 5) continue
+                    val shorter = minOf(ck.length, tk.length).toFloat()
+                    val longer = maxOf(ck.length, tk.length).toFloat()
+                    if ((ck.contains(tk) || tk.contains(ck)) && shorter / longer >= 0.78f) {
+                        return c
+                    }
+                }
+            }
+        }
+        return null
+    }
 
     fun observeLibrary(): Flow<List<LibraryMangaEntity>> = libraryDao.observeLibrary()
 
@@ -172,7 +368,12 @@ class MangaRepository(
                 if (i < list.size) merged.add(list[i])
             }
         }
-        CatalogResult(merged, errors)
+        val finalItems = if (activeSources.size > 1) {
+            groupByOriginalTitle(merged)
+        } else {
+            merged
+        }
+        CatalogResult(finalItems, errors)
     }
 
     suspend fun getMangaDetails(uniqueKey: String, language: MangaLanguage): MangaDetails {
@@ -320,6 +521,207 @@ class MangaRepository(
 
     suspend fun removeFromLibrary(uniqueKey: String) {
         libraryDao.removeFromLibrary(uniqueKey)
+    }
+
+    suspend fun updateCategoriesBatch(keys: Collection<String>, category: LibraryCategory) {
+        keys.forEach { key -> libraryDao.updateCategory(key, category.key) }
+    }
+
+    suspend fun removeFromLibraryBatch(keys: Collection<String>) {
+        keys.forEach { key -> libraryDao.removeFromLibrary(key) }
+    }
+
+    /**
+     * Imports user's MangaLib bookmarks into the local Library.
+     * Supports both logged-in MangaLib account (auto user_id via /api/auth/me)
+     * and manual public profile ID / URL (e.g. https://mangalib.me/ru/user/123456).
+     * Maps "Любимые" (id=5 / name contains "любим") directly to LibraryCategory.COMPLETED ("Прочитано").
+     */
+    suspend fun importFromMangaLib(
+        userIdOrUrl: String,
+        onProgress: (String) -> Unit = {}
+    ): Result<MangaLibImportResult> = withContext(Dispatchers.IO) {
+        try {
+            val mlHeaders = mapOf(
+                "Site-Id" to "1",
+                "Accept" to "application/json",
+                "Referer" to "https://mangalib.me/",
+                "Origin" to "https://mangalib.me"
+            )
+
+            // 1. Resolve numeric MangaLib user_id
+            var userId = Regex("(\\d{1,12})").find(userIdOrUrl.trim())?.groupValues?.get(1).orEmpty()
+            if (userId.isBlank()) {
+                onProgress("Определяем аккаунт MangaLib...")
+                try {
+                    val meRaw = okHttpClient.getString("https://api.cdnlibs.org/api/auth/me", mlHeaders)
+                    val meData = JsonParser.parseString(meRaw).asJsonObject.obj("data")
+                    userId = meData?.str("id").orEmpty()
+                } catch (_: Exception) {
+                }
+            }
+            if (userId.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Не удалось определить профиль MangaLib. Войдите в аккаунт MangaLib в Меню → Аккаунты или введите ID / ссылку профиля.")
+                )
+            }
+
+            // 2. Fetch bookmark folders for user (fallback to standard IDs 1..5)
+            onProgress("Загружаем списки закладок...")
+            val folders = mutableListOf<Pair<Int, String>>()
+            try {
+                val fRaw = okHttpClient.getString("https://api.cdnlibs.org/api/bookmarks/folder/$userId", mlHeaders)
+                val arr = JsonParser.parseString(fRaw).asJsonObject.getAsJsonArray("data")
+                arr?.forEach { el ->
+                    val o = el.asJsonObject
+                    val fid = o.str("id").toIntOrNull() ?: return@forEach
+                    val fname = o.str("name")
+                    val count = o.str("count").toIntOrNull() ?: -1
+                    val siteIds = o.getAsJsonArray("site_ids")
+                    val hasMangaSite = siteIds == null || siteIds.any { it.asInt == 1 || it.asInt == 0 }
+                    // Exclude anime-only folders (id >= 20 like Смотрю/Просмотрено)
+                    if (fid < 20 && hasMangaSite && count != 0) {
+                        folders.add(fid to fname)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            if (folders.isEmpty()) {
+                folders.addAll(
+                    listOf(
+                        1 to "Читаю",
+                        2 to "В планах",
+                        3 to "Брошено",
+                        4 to "Прочитано",
+                        5 to "Любимые"
+                    )
+                )
+            }
+
+            var totalImported = 0
+            var readingCount = 0
+            var plannedCount = 0
+            var completedCount = 0
+            var droppedCount = 0
+            var favoritesAsCompleted = 0
+            val now = System.currentTimeMillis()
+
+            for ((folderId, folderName) in folders) {
+                val lowerName = folderName.lowercase()
+                val isFavorites = folderId == 5 || lowerName.contains("любим")
+                val targetCategory = when {
+                    folderId == 1 || lowerName.contains("читаю") -> LibraryCategory.READING
+                    folderId == 3 || lowerName.contains("брош") -> LibraryCategory.DROPPED
+                    folderId == 4 || isFavorites || lowerName.contains("прочит") -> LibraryCategory.COMPLETED
+                    else -> LibraryCategory.PLANNED
+                }
+
+                var page = 1
+                while (page <= 40) {
+                    onProgress("Импорт «$folderName» (стр. $page) • всего $totalImported...")
+                    val raw = try {
+                        okHttpClient.getString(
+                            "https://api.cdnlibs.org/api/bookmarks?user_id=$userId&status=$folderId&page=$page",
+                            mlHeaders
+                        )
+                    } catch (_: Exception) {
+                        break
+                    }
+                    val root = try {
+                        JsonParser.parseString(raw).asJsonObject
+                    } catch (_: Exception) {
+                        break
+                    }
+                    val dataEl = root.get("data")
+                    if (dataEl == null || !dataEl.isJsonArray) break
+                    val arr = dataEl.asJsonArray
+                    if (arr.size() == 0) break
+
+                    for (el in arr) {
+                        if (!el.isJsonObject) continue
+                        val media = el.asJsonObject.obj("media") ?: continue
+                        val slugUrl = media.str("slug_url").ifBlank { media.str("slug") }
+                        if (slugUrl.isBlank()) continue
+                        val rusName = media.str("rus_name")
+                        val origName = media.str("name")
+                        val engName = media.str("eng_name")
+                        val displayTitle = rusName.ifBlank { origName.ifBlank { engName } }
+                        if (displayTitle.isBlank()) continue
+                        val altTitle = engName.ifBlank { origName }
+                        val coverObj = media.obj("cover")
+                        val coverUrl = coverObj?.str("default")?.ifBlank { coverObj.str("thumbnail") }.orEmpty()
+                        val statusLabel = media.obj("status")?.str("label").orEmpty()
+                        val siteNum = media.str("site").toIntOrNull() ?: 1
+                        val (sourceId, sourceName, contentType) = when (siteNum) {
+                            4 -> Triple("hentailib", "HentaiLib", ContentType.MANGA)
+                            2 -> Triple("slashlib", "SlashLib", ContentType.MANGA)
+                            3 -> Triple("ranobelib", "RanobeLib", ContentType.RANOBE)
+                            else -> Triple("mangalib", "MangaLib", ContentType.MANGA)
+                        }
+                        val uniqueKey = "$sourceId::$slugUrl"
+                        val existing = libraryDao.getManga(uniqueKey)
+                        libraryDao.upsert(
+                            LibraryMangaEntity(
+                                uniqueKey = uniqueKey,
+                                sourceId = sourceId,
+                                sourceName = sourceName,
+                                mangaId = slugUrl,
+                                title = displayTitle,
+                                altTitle = altTitle,
+                                coverUrl = coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
+                                localCoverPath = existing?.localCoverPath,
+                                languageCode = MangaLanguage.RU.code,
+                                contentTypeKey = contentType.key,
+                                categoryKey = targetCategory.key,
+                                description = existing?.description.orEmpty(),
+                                author = existing?.author.orEmpty(),
+                                status = statusLabel.ifBlank { existing?.status.orEmpty() },
+                                genresCsv = existing?.genresCsv.orEmpty(),
+                                extraRef = slugUrl,
+                                inLibrary = true,
+                                addedAt = existing?.addedAt ?: now,
+                                lastReadAt = existing?.lastReadAt ?: 0L,
+                                lastReadChapterId = existing?.lastReadChapterId,
+                                lastReadChapterTitle = existing?.lastReadChapterTitle
+                            )
+                        )
+                        totalImported++
+                        when (targetCategory) {
+                            LibraryCategory.READING -> readingCount++
+                            LibraryCategory.PLANNED -> plannedCount++
+                            LibraryCategory.COMPLETED -> {
+                                completedCount++
+                                if (isFavorites) favoritesAsCompleted++
+                            }
+                            LibraryCategory.DROPPED -> droppedCount++
+                        }
+                    }
+
+                    val hasNext = root.obj("links")?.get("next")?.let { !it.isJsonNull && it.asString.isNotBlank() } == true
+                    if (!hasNext) break
+                    page++
+                }
+            }
+
+            if (totalImported == 0) {
+                return@withContext Result.failure(
+                    IllegalStateException("Закладки не найдены (возможно, профиль приватный — войдите в MangaLib в Меню → Аккаунты или откройте видимость закладок).")
+                )
+            }
+
+            Result.success(
+                MangaLibImportResult(
+                    totalImported = totalImported,
+                    readingCount = readingCount,
+                    plannedCount = plannedCount,
+                    completedCount = completedCount,
+                    droppedCount = droppedCount,
+                    favoritesAsCompleted = favoritesAsCompleted
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     /**

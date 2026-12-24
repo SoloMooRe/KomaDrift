@@ -44,6 +44,7 @@ class AppContainer(application: Application) {
         sourceRegistry = sourceRegistry,
         downloadManager = downloadManager,
         cookieJar = networkModule.cookieJar,
+        okHttpClient = networkModule.okHttpClient,
         libraryDao = database.libraryDao(),
         progressDao = database.progressDao(),
         downloadDao = database.downloadDao()
