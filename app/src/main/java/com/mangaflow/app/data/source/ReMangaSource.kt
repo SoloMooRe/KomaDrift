@@ -79,7 +79,7 @@ class ReMangaSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val raw = client.getString("$apiBase/v2/search/catalog/?count=20&page=$page&ordering=-rating", headers)
+        val raw = client.getString("$apiBase/v2/search/catalog/?count=20&page=$page&ordering=-views", headers)
         return parseCatalog(raw)
     }
 

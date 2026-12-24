@@ -163,18 +163,7 @@ class MangaRepository(
                 if (i < list.size) merged.add(list[i])
             }
         }
-        val finalItems = if (query.isBlank()) {
-            merged.sortedByDescending { parseRatingScore(it.rating) }
-        } else {
-            merged
-        }
-        CatalogResult(finalItems, errors)
-    }
-
-    private fun parseRatingScore(raw: String): Double {
-        if (raw.isBlank()) return -1.0
-        val cleaned = raw.trim().replace(",", ".").replace(Regex("[^0-9.]"), "")
-        return cleaned.toDoubleOrNull() ?: -1.0
+        CatalogResult(merged, errors)
     }
 
     suspend fun getMangaDetails(uniqueKey: String, language: MangaLanguage): MangaDetails {

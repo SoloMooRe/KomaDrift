@@ -75,6 +75,9 @@ class NetworkModule(
                 host.contains("selflib.me") || host.contains("grouple.co") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://a.zazaza.me/")
             }
+            host.contains("mangabuff.ru") -> {
+                if (original.header("Referer") == null) builder.header("Referer", "https://mangabuff.ru/")
+            }
             host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
             }

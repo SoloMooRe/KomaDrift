@@ -149,6 +149,10 @@ fun WebLoginScreen(
                                     k.equals("grouple_user", ignoreCase = true) ||
                                     k.equals("user_id", ignoreCase = true)
                             }
+                        "mangabuff" ->
+                            domLoggedIn || cookieMap.keys.any { k ->
+                                k.contains("remember_web", ignoreCase = true)
+                            }
                         "mangadex" ->
                             token.length > 20 || cookieMap.keys.any { k ->
                                 k.contains("KEYCLOAK_IDENTITY", ignoreCase = true) ||

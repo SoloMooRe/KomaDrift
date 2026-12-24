@@ -23,6 +23,7 @@ class AppPreferences(context: Context) {
     private val defaultEnabledMangaSources = setOf(
         "mangalib",
         "remanga",
+        "mangabuff",
         "readmanga",
         "seimanga",
         "selfmanga",
@@ -41,7 +42,7 @@ class AppPreferences(context: Context) {
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga",
+        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -95,22 +96,33 @@ class AppPreferences(context: Context) {
 
     private fun loadEnabledSources(): Set<String> {
         val migrated = prefs.getBoolean(KEY_V2_SOURCES_MIGRATED, false)
+        val mangabuffMigrated = prefs.getBoolean(KEY_V3_MANGABUFF_MIGRATED, false)
         val stored = prefs.getStringSet(KEY_ENABLED_SOURCES, null)?.toMutableSet()
         if (stored == null) {
             val defaults = defaultEnabledMangaSources + defaultEnabledRanobeSources
             prefs.edit()
                 .putStringSet(KEY_ENABLED_SOURCES, defaults)
                 .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
+                .putBoolean(KEY_V3_MANGABUFF_MIGRATED, true)
                 .apply()
             return defaults
         }
+        var dirty = false
         if (!migrated) {
             // Preserve existing user toggles and also enable newly added v2 defaults
             stored.addAll(listOf("readmanga", "seimanga", "selfmanga", "hentailib"))
             stored.addAll(defaultEnabledRanobeSources)
+            dirty = true
+        }
+        if (!mangabuffMigrated) {
+            stored.add("mangabuff")
+            dirty = true
+        }
+        if (dirty) {
             prefs.edit()
                 .putStringSet(KEY_ENABLED_SOURCES, stored)
                 .putBoolean(KEY_V2_SOURCES_MIGRATED, true)
+                .putBoolean(KEY_V3_MANGABUFF_MIGRATED, true)
                 .apply()
         }
         return stored.toSet()
@@ -256,6 +268,7 @@ class AppPreferences(context: Context) {
     companion object {
         private const val KEY_ENABLED_SOURCES = "enabled_sources"
         private const val KEY_V2_SOURCES_MIGRATED = "v2_sources_migrated"
+        private const val KEY_V3_MANGABUFF_MIGRATED = "v3_mangabuff_migrated"
         private const val KEY_LANGUAGE = "manga_language"
         private const val KEY_RANOBE_LANGUAGE = "ranobe_language"
         private const val KEY_READER_MODE = "reader_mode"

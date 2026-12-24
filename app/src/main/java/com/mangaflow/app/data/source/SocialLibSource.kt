@@ -87,7 +87,7 @@ class SocialLibSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=rate_avg", apiHeaders)
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=views", apiHeaders)
         return parseList(raw)
     }
 

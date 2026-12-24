@@ -59,7 +59,7 @@ class GroupLeSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val path = if (page <= 1) "/" else "/list?sortType=rate&offset=${(page - 1) * 35}"
+        val path = if (page <= 1) "/" else "/list?sortType=POPULARITY&offset=${(page - 1) * 35}"
         val html = getWithMirrorFallback(path)
         return parseCards(html)
     }

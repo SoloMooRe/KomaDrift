@@ -44,7 +44,7 @@ class MangaDexSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         val offset = (page - 1) * 20
-        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[rating]=desc&contentRating[]=safe&contentRating[]=suggestive"
+        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive"
         return parseMangaList(client.getString(url, headers), language)
     }
 
