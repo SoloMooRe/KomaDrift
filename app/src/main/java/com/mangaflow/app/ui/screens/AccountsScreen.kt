@@ -1,5 +1,6 @@
 package com.mangaflow.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -300,14 +302,17 @@ private fun AccountRowCard(
             }
 
             if (loggedIn) {
+                val logoutRed = Color(0xFFFF4D67)
                 OutlinedButton(
                     onClick = onLogoutClick,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = logoutRed),
+                    border = BorderStroke(1.dp, logoutRed.copy(alpha = 0.85f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Выйти", fontSize = 12.sp)
+                    Text("Выйти", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             } else {
                 OutlinedButton(

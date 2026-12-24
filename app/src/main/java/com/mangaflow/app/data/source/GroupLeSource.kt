@@ -215,10 +215,18 @@ class GroupLeSource(
             val server = match.groupValues[1]
             val prefix = match.groupValues[2]
             val path = match.groupValues[3]
-            val fullUrl = when {
+            var fullUrl = when {
                 path.startsWith("http://") || path.startsWith("https://") -> path
                 else -> "${server.trimEnd('/')}/${prefix.trim('/')}${if (prefix.isNotBlank()) "/" else ""}${path.trimStart('/')}"
             }
+            if (!fullUrl.contains("://")) {
+                fullUrl = "https:${if (fullUrl.startsWith("//")) fullUrl else "//$fullUrl"}"
+            }
+            // one-way.work returns HTTP 300 redirect stub if token query params are sent; stripping query returns HTTP 200 image!
+            if (fullUrl.contains("one-way.work", ignoreCase = true)) {
+                fullUrl = fullUrl.substringBefore("?")
+            }
+            fullUrl = fullUrl.replace("//resh", "//h")
             pages.add(PageItem(index = idx, imageUrl = fullUrl, referer = "$activeBaseUrl/"))
         }
         return pages

@@ -36,7 +36,8 @@ class AppContainer(application: Application) {
         client = networkModule.okHttpClient,
         sourceRegistry = sourceRegistry,
         downloadDao = database.downloadDao(),
-        libraryDao = database.libraryDao()
+        libraryDao = database.libraryDao(),
+        preferences = preferences
     )
     val repository = MangaRepository(
         preferences = preferences,

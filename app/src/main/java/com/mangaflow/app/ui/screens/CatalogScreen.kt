@@ -75,13 +75,17 @@ fun CatalogScreen(
     }
     val scope = rememberCoroutineScope()
 
-    var query by remember { mutableStateOf("") }
-    var submittedQuery by remember { mutableStateOf("") }
-    var items by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
-    var sourceErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var currentPage by remember { mutableIntStateOf(1) }
-    var showSourcesSheet by remember { mutableStateOf(false) }
+    val initialCache = remember(contentType) {
+        repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources)
+    }
+
+    var query by remember(contentType) { mutableStateOf(initialCache?.query.orEmpty()) }
+    var submittedQuery by remember(contentType) { mutableStateOf(initialCache?.query.orEmpty()) }
+    var items by remember(contentType) { mutableStateOf(initialCache?.items.orEmpty()) }
+    var sourceErrors by remember(contentType) { mutableStateOf(initialCache?.sourceErrors.orEmpty()) }
+    var isLoading by remember(contentType) { mutableStateOf(false) }
+    var currentPage by remember(contentType) { mutableIntStateOf(initialCache?.page ?: 1) }
+    var showSourcesSheet by remember(contentType) { mutableStateOf(false) }
 
     fun load(page: Int, append: Boolean) {
         if (offlineOnly) {
@@ -98,19 +102,42 @@ fun CatalogScreen(
                 contentType = contentType,
                 page = page
             )
-            items = if (append) {
+            val nextItems = if (append) {
                 (items + result.items).distinctBy { it.uniqueKey }
             } else {
                 result.items
             }
+            items = nextItems
             sourceErrors = result.sourceErrors
             currentPage = page
             isLoading = false
+            repository.saveCatalogCache(
+                contentType = contentType,
+                query = submittedQuery,
+                language = selectedLanguage,
+                enabledSources = enabledSources,
+                items = nextItems,
+                sourceErrors = result.sourceErrors,
+                page = page
+            )
         }
     }
 
     LaunchedEffect(enabledSources, selectedLanguage, submittedQuery, offlineOnly, contentType) {
-        load(page = 1, append = false)
+        if (offlineOnly) {
+            items = emptyList()
+            sourceErrors = emptyMap()
+            return@LaunchedEffect
+        }
+        val cached = repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources)
+        if (cached != null && cached.query == submittedQuery && cached.items.isNotEmpty()) {
+            items = cached.items
+            sourceErrors = cached.sourceErrors
+            currentPage = cached.page
+            isLoading = false
+        } else {
+            load(page = 1, append = false)
+        }
     }
 
     val titleText = if (contentType == ContentType.MANGA) "Каталог манги" else "Каталог ранобэ"
@@ -138,7 +165,10 @@ fun CatalogScreen(
                     }
                 )
                 IconButton(
-                    onClick = { load(page = 1, append = false) },
+                    onClick = {
+                        repository.clearCatalogCache(contentType)
+                        load(page = 1, append = false)
+                    },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
@@ -155,10 +185,19 @@ fun CatalogScreen(
             value = query,
             onValueChange = { query = it },
             placeholder = searchPlaceholder,
-            onSearch = { submittedQuery = query.trim() },
+            onSearch = {
+                val trimmed = query.trim()
+                if (trimmed == submittedQuery) {
+                    repository.clearCatalogCache(contentType)
+                    load(page = 1, append = false)
+                } else {
+                    submittedQuery = trimmed
+                }
+            },
             onClear = {
                 query = ""
                 submittedQuery = ""
+                repository.clearCatalogCache(contentType)
             },
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
         )
@@ -318,6 +357,16 @@ fun CatalogScreen(
                             rating = item.rating,
                             onClick = {
                                 repository.cacheManga(item)
+                                // Refresh 10-minute TTL right when user opens a title from search/catalog
+                                repository.saveCatalogCache(
+                                    contentType = contentType,
+                                    query = submittedQuery,
+                                    language = selectedLanguage,
+                                    enabledSources = enabledSources,
+                                    items = items,
+                                    sourceErrors = sourceErrors,
+                                    page = currentPage
+                                )
                                 onOpenManga(item.uniqueKey)
                             }
                         )

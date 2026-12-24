@@ -57,7 +57,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -94,6 +93,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.NovelTheme
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.ReaderMode
@@ -104,6 +104,7 @@ import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -123,6 +124,7 @@ fun ReaderScreen(
     val readerMode by repository.preferences.readerMode.collectAsState()
     val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
+    val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
     val appDarkTheme by repository.preferences.darkTheme.collectAsState()
@@ -137,6 +139,7 @@ fun ReaderScreen(
     var rawChapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
     var currentChapterId by remember { mutableStateOf(initialChapterId) }
     var currentChapter by remember { mutableStateOf<ChapterItem?>(null) }
+    var availableServers by remember { mutableStateOf<List<ImageServerOption>>(emptyList()) }
     var content by remember { mutableStateOf<ChapterContent?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -155,16 +158,15 @@ fun ReaderScreen(
         progressList.filter { it.isRead }.map { it.chapterId }.toSet()
     }
 
-    // Apply reader-only brightness, status bar theme, AND true full-screen system bar hide/show!
+    val currentSourceId = currentChapter?.sourceId.orEmpty()
+    val selectedServerId = imageServersMap[currentSourceId]
+
+    // Apply reader-only brightness (default 100%, restored to system on exit), status bar theme, AND true full-screen system bar hide/show!
     DisposableEffect(readerBrightness, readerDarkTheme, showReaderUi, activity, view) {
         val window = activity?.window
         if (window != null) {
             val lp = window.attributes
-            lp.screenBrightness = if (readerBrightness < 0f) {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            } else {
-                readerBrightness.coerceIn(0.05f, 1.0f)
-            }
+            lp.screenBrightness = readerBrightness.coerceIn(0.05f, 1.0f)
             window.attributes = lp
 
             val controller = WindowCompat.getInsetsController(window, view)
@@ -197,7 +199,17 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(mangaKey, currentChapterId) {
+    LaunchedEffect(currentSourceId) {
+        availableServers = if (currentSourceId.isNotBlank()) {
+            repository.getAvailableImageServers(currentSourceId)
+        } else {
+            emptyList()
+        }
+    }
+
+    LaunchedEffect(mangaKey, currentChapterId, selectedServerId) {
+        val isServerSwitchReload = currentChapter?.id == currentChapterId && content != null
+        val pageBeforeReload = currentPageIndex
         isLoading = true
         errorMsg = null
         try {
@@ -219,8 +231,8 @@ fun ReaderScreen(
                 is ChapterContent.Pages -> loaded.pages.size
                 is ChapterContent.NovelText -> loaded.paragraphs.size
             }
-            val saved = repository.getSavedPage(target.uniqueKey)
-            currentPageIndex = saved.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+            val restoredPage = if (isServerSwitchReload) pageBeforeReload else repository.getSavedPage(target.uniqueKey)
+            currentPageIndex = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
         } catch (e: Exception) {
             errorMsg = e.message ?: "Ошибка загрузки главы"
             content = null
@@ -779,9 +791,9 @@ fun ReaderScreen(
                     }
                 }
 
-                // 3. Reader-only Brightness (saved independently, never affects rest of app!)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val customBrightnessEnabled = readerBrightness >= 0f
+                // 3. Brightness (reader-only, default 100%, slim slider without switch)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val brightnessPct = (readerBrightness * 100).toInt().coerceIn(5, 100)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -790,35 +802,52 @@ fun ReaderScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Brightness6, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Column {
-                                Text("Яркость только в ридере", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = if (customBrightnessEnabled) "${(readerBrightness * 100).toInt()}%" else "Как в системе",
-                                    fontSize = 11.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text("Яркость", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Switch(
-                            checked = customBrightnessEnabled,
-                            onCheckedChange = { enabled ->
-                                repository.preferences.setReaderBrightness(if (enabled) 0.5f else -1f)
-                            }
+                        Text(
+                            text = "$brightnessPct%",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
 
-                    if (customBrightnessEnabled) {
-                        SlimReaderSlider(
-                            value = (readerBrightness * 100).toInt().coerceIn(5, 100),
-                            minVal = 5,
-                            maxIndex = 100,
-                            activeColor = MaterialTheme.colorScheme.primary,
-                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
-                            onValueChange = { pct ->
-                                repository.preferences.setReaderBrightness(pct / 100f)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    SlimReaderSlider(
+                        value = brightnessPct,
+                        minVal = 5,
+                        maxIndex = 100,
+                        activeColor = MaterialTheme.colorScheme.primary,
+                        inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        onValueChange = { pct ->
+                            repository.preferences.setReaderBrightness(pct / 100f)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // 4. Image server selector (shown when the site supports multiple image servers)
+                if (!isNovel && availableServers.size > 1 && currentSourceId.isNotBlank()) {
+                    val activeServerId = selectedServerId?.takeIf { id -> availableServers.any { it.id == id } }
+                        ?: availableServers.firstOrNull { it.id == "compress" || it.id == "data-saver" || it.id == "primary" }?.id
+                        ?: availableServers.first().id
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Сервер изображений", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableServers.forEach { srv ->
+                                CompactChip(
+                                    label = srv.label,
+                                    selected = activeServerId == srv.id,
+                                    onClick = {
+                                        if (activeServerId != srv.id) {
+                                            repository.preferences.setImageServer(currentSourceId, srv.id)
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -872,8 +901,8 @@ private fun SlimReaderSlider(
 
     fun updateFromX(x: Float) {
         val f = (x / widthPx.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-        val next = (minVal + (f * span).toInt()).coerceIn(minVal, maxIndex)
-        if (next != value) onValueChange(next)
+        val next = (minVal + (f * span).roundToInt()).coerceIn(minVal, maxIndex)
+        onValueChange(next)
     }
 
     Box(

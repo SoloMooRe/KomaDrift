@@ -62,9 +62,12 @@ class AppPreferences(context: Context) {
     private val _readerDarkTheme = MutableStateFlow(prefs.getBoolean(KEY_READER_DARK_THEME, true))
     val readerDarkTheme: StateFlow<Boolean> = _readerDarkTheme.asStateFlow()
 
-    // -1f = follow system brightness; 0.05f..1.0f = custom brightness only inside Reader
-    private val _readerBrightness = MutableStateFlow(prefs.getFloat(KEY_READER_BRIGHTNESS, -1f))
+    // 0.05f..1.0f = custom brightness only inside Reader (defaults to 100% = 1.0f)
+    private val _readerBrightness = MutableStateFlow(loadReaderBrightness())
     val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
+
+    private val _imageServers = MutableStateFlow(loadAllImageServers())
+    val imageServers: StateFlow<Map<String, String>> = _imageServers.asStateFlow()
 
     private val _novelFontSize = MutableStateFlow(prefs.getInt(KEY_NOVEL_FONT_SIZE, 17))
     val novelFontSize: StateFlow<Int> = _novelFontSize.asStateFlow()
@@ -126,6 +129,18 @@ class AppPreferences(context: Context) {
     private fun loadReaderMode(): ReaderMode =
         ReaderMode.fromKey(prefs.getString(KEY_READER_MODE, ReaderMode.WEBTOON.key))
 
+    private fun loadReaderBrightness(): Float {
+        val raw = prefs.getFloat(KEY_READER_BRIGHTNESS, 1.0f)
+        return if (raw <= 0f) 1.0f else raw.coerceIn(0.05f, 1.0f)
+    }
+
+    private fun loadAllImageServers(): Map<String, String> {
+        return allKnownSourceIds.mapNotNull { id ->
+            val v = prefs.getString("img_server_$id", null)
+            if (!v.isNullOrBlank()) id to v else null
+        }.toMap()
+    }
+
     private fun loadGithubRepo(): String {
         val saved = prefs.getString(KEY_GITHUB_REPO, null)?.trim()
         return if (!saved.isNullOrBlank()) saved else BuildConfig.GITHUB_REPO
@@ -169,9 +184,18 @@ class AppPreferences(context: Context) {
     }
 
     fun setReaderBrightness(brightness: Float) {
-        val value = if (brightness < 0f) -1f else brightness.coerceIn(0.05f, 1.0f)
+        val value = brightness.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
         _readerBrightness.value = value
+    }
+
+    fun getImageServer(sourceId: String): String? = _imageServers.value[sourceId]
+
+    fun setImageServer(sourceId: String, serverId: String) {
+        prefs.edit().putString("img_server_$sourceId", serverId).apply()
+        _imageServers.value = _imageServers.value.toMutableMap().apply {
+            put(sourceId, serverId)
+        }
     }
 
     fun setNovelFontSize(sizeSp: Int) {

@@ -3,6 +3,7 @@ package com.mangaflow.app.data.source
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
@@ -24,6 +25,12 @@ interface MangaSource {
     suspend fun getMangaDetails(manga: MangaItem, language: MangaLanguage): MangaDetails
 
     suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> = emptyList()
+
+    suspend fun getChapterPages(chapter: ChapterItem, preferredServerId: String?): List<PageItem> =
+        getChapterPages(chapter)
+
+    /** Returns selectable image servers/quality tiers if supported by this site. */
+    suspend fun getAvailableImageServers(): List<ImageServerOption> = emptyList()
 
     /** For ranobe/light novel sources: returns ordered list of text paragraphs */
     suspend fun getChapterText(chapter: ChapterItem): List<String> = emptyList()

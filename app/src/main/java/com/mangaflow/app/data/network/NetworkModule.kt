@@ -69,6 +69,7 @@ class NetworkModule(
                 }
             }
             host.contains("zazaza.me") || host.contains("one-way.work") ||
+                host.contains("rmr.rocks") || host.contains("readmanga") ||
                 host.contains("selfmanga.live") || host.contains("seimanga.me") ||
                 host.contains("mintmanga") || host.contains("librebook.me") ||
                 host.contains("selflib.me") || host.contains("grouple.co") -> {

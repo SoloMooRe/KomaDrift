@@ -2,6 +2,7 @@ package com.mangaflow.app.data.source
 
 import com.google.gson.JsonParser
 import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
@@ -214,13 +215,49 @@ class ReMangaSource(
         )
     }
 
-    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+    override suspend fun getAvailableImageServers(): List<ImageServerOption> = listOf(
+        ImageServerOption(id = "primary", label = "Основной"),
+        ImageServerOption(id = "fallback", label = "Резервный")
+    )
+
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> =
+        getChapterPages(chapter, null)
+
+    override suspend fun getChapterPages(chapter: ChapterItem, preferredServerId: String?): List<PageItem> {
         val chId = chapter.extraRef.ifBlank { chapter.id }
         val raw = client.getString("$apiBase/v2/titles/chapters/$chId/", headers)
         val root = JsonParser.parseString(raw).asJsonObject
         val data = root.obj("content") ?: root
         val pagesEl = data.get("pages") ?: return emptyList()
         if (!pagesEl.isJsonArray) return emptyList()
+
+        val serverObj = data.obj("server")
+        val primaryBase = serverObj?.str("link")?.trimEnd('/').orEmpty()
+        val fallbackBase = serverObj?.str("fallback_link")?.trimEnd('/').orEmpty()
+        val useFallback = preferredServerId == "fallback" && fallbackBase.isNotBlank()
+
+        fun resolveLink(rawLink: String): String {
+            if (rawLink.isBlank()) return ""
+            val normalized = when {
+                rawLink.startsWith("http://") || rawLink.startsWith("https://") -> rawLink
+                rawLink.startsWith("/") -> {
+                    val base = if (useFallback) fallbackBase else primaryBase.ifBlank { "https://remanga.org" }
+                    "$base$rawLink"
+                }
+                else -> rawLink
+            }
+            if (useFallback && fallbackBase.startsWith("http")) {
+                return if (primaryBase.isNotBlank() && normalized.startsWith(primaryBase)) {
+                    fallbackBase + normalized.removePrefix(primaryBase)
+                } else {
+                    normalized.replaceFirst(Regex("^https?://[^/]+"), fallbackBase)
+                }
+            }
+            if (preferredServerId == "primary" && primaryBase.startsWith("http") && fallbackBase.isNotBlank() && normalized.startsWith(fallbackBase)) {
+                return primaryBase + normalized.removePrefix(fallbackBase)
+            }
+            return normalized
+        }
 
         val result = mutableListOf<PageItem>()
         var pageIndex = 0
@@ -229,14 +266,14 @@ class ReMangaSource(
                 // Sliced webtoon pages array-of-arrays
                 for (sub in item.asJsonArray) {
                     if (sub.isJsonObject) {
-                        val link = sub.asJsonObject.str("link")
+                        val link = resolveLink(sub.asJsonObject.str("link"))
                         if (link.isNotBlank()) {
                             result.add(PageItem(pageIndex++, link, referer = "https://remanga.org/"))
                         }
                     }
                 }
             } else if (item.isJsonObject) {
-                val link = item.asJsonObject.str("link")
+                val link = resolveLink(item.asJsonObject.str("link"))
                 if (link.isNotBlank()) {
                     result.add(PageItem(pageIndex++, link, referer = "https://remanga.org/"))
                 }

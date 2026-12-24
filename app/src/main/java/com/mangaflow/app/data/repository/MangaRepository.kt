@@ -11,6 +11,7 @@ import com.mangaflow.app.data.local.ProgressDao
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
@@ -28,6 +29,16 @@ data class CatalogResult(
     val sourceErrors: Map<String, String>
 )
 
+data class CatalogCacheEntry(
+    val query: String,
+    val language: MangaLanguage,
+    val enabledSources: Set<String>,
+    val items: List<MangaItem>,
+    val sourceErrors: Map<String, String>,
+    val page: Int,
+    val savedAtMillis: Long
+)
+
 class MangaRepository(
     val preferences: AppPreferences,
     val sourceRegistry: SourceRegistry,
@@ -37,9 +48,63 @@ class MangaRepository(
     private val progressDao: ProgressDao,
     private val downloadDao: DownloadDao
 ) {
+    companion object {
+        const val CATALOG_CACHE_TTL_MS = 10L * 60L * 1000L
+    }
+
     private val mangaMemoryCache = ConcurrentHashMap<String, MangaItem>()
     private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
     private val chaptersMemoryCache = ConcurrentHashMap<String, List<ChapterItem>>()
+    private val catalogCache = ConcurrentHashMap<ContentType, CatalogCacheEntry>()
+
+    fun getValidCatalogCache(
+        contentType: ContentType,
+        language: MangaLanguage,
+        enabledSources: Set<String>
+    ): CatalogCacheEntry? {
+        val entry = catalogCache[contentType] ?: return null
+        val age = System.currentTimeMillis() - entry.savedAtMillis
+        if (age < 0L || age >= CATALOG_CACHE_TTL_MS) {
+            catalogCache.remove(contentType)
+            return null
+        }
+        if (entry.language != language || entry.enabledSources != enabledSources) {
+            return null
+        }
+        return entry
+    }
+
+    fun saveCatalogCache(
+        contentType: ContentType,
+        query: String,
+        language: MangaLanguage,
+        enabledSources: Set<String>,
+        items: List<MangaItem>,
+        sourceErrors: Map<String, String>,
+        page: Int
+    ) {
+        catalogCache[contentType] = CatalogCacheEntry(
+            query = query,
+            language = language,
+            enabledSources = enabledSources.toSet(),
+            items = items,
+            sourceErrors = sourceErrors,
+            page = page,
+            savedAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    fun clearCatalogCache(contentType: ContentType) {
+        catalogCache.remove(contentType)
+    }
+
+    suspend fun getAvailableImageServers(sourceId: String): List<ImageServerOption> {
+        return try {
+            sourceRegistry.getById(sourceId)?.getAvailableImageServers().orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     fun cacheManga(manga: MangaItem) {
         mangaMemoryCache[manga.uniqueKey] = manga
@@ -98,7 +163,18 @@ class MangaRepository(
                 if (i < list.size) merged.add(list[i])
             }
         }
-        CatalogResult(merged, errors)
+        val finalItems = if (query.isBlank()) {
+            merged.sortedByDescending { parseRatingScore(it.rating) }
+        } else {
+            merged
+        }
+        CatalogResult(finalItems, errors)
+    }
+
+    private fun parseRatingScore(raw: String): Double {
+        if (raw.isBlank()) return -1.0
+        val cleaned = raw.trim().replace(",", ".").replace(Regex("[^0-9.]"), "")
+        return cleaned.toDoubleOrNull() ?: -1.0
     }
 
     suspend fun getMangaDetails(uniqueKey: String, language: MangaLanguage): MangaDetails {
@@ -200,7 +276,8 @@ class MangaRepository(
             throw IllegalStateException("Включён оффлайн-режим. Сначала скачайте эту главу.")
         }
         val src = source ?: throw IllegalStateException("Источник не найден")
-        val onlinePages = src.getChapterPages(chapter)
+        val preferredServer = preferences.getImageServer(chapter.sourceId)
+        val onlinePages = src.getChapterPages(chapter, preferredServer)
         if (onlinePages.isEmpty()) {
             throw IllegalStateException("Не удалось загрузить страницы. Возможно, глава платная или требуется вход в аккаунт.")
         }

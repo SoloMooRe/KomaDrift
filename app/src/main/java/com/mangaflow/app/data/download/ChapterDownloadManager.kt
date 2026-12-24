@@ -3,6 +3,7 @@ package com.mangaflow.app.data.download
 import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.local.DownloadDao
 import com.mangaflow.app.data.local.DownloadedChapterEntity
 import com.mangaflow.app.data.local.LibraryDao
@@ -35,7 +36,8 @@ class ChapterDownloadManager(
     private val client: OkHttpClient,
     private val sourceRegistry: SourceRegistry,
     private val downloadDao: DownloadDao,
-    private val libraryDao: LibraryDao
+    private val libraryDao: LibraryDao,
+    private val preferences: AppPreferences? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrency = Semaphore(2)
@@ -147,7 +149,8 @@ class ChapterDownloadManager(
                 return
             }
 
-            val pages = source.getChapterPages(chapter)
+            val preferredServer = preferences?.getImageServer(chapter.sourceId)
+            val pages = source.getChapterPages(chapter, preferredServer)
             if (pages.isEmpty()) {
                 throw IllegalStateException("Страницы главы недоступны (возможно, требуется вход в аккаунт или глава платная)")
             }

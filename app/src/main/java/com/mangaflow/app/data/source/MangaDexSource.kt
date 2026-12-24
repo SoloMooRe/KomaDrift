@@ -3,6 +3,7 @@ package com.mangaflow.app.data.source
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.mangaflow.app.data.model.ChapterItem
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
@@ -43,7 +44,7 @@ class MangaDexSource(
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         val offset = (page - 1) * 20
-        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive"
+        val url = "$apiBase/manga?limit=20&offset=$offset&${langParams(language)}&includes[]=cover_art&order[rating]=desc&contentRating[]=safe&contentRating[]=suggestive"
         return parseMangaList(client.getString(url, headers), language)
     }
 
@@ -195,16 +196,32 @@ class MangaDexSource(
         )
     }
 
-    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+    override suspend fun getAvailableImageServers(): List<ImageServerOption> = listOf(
+        ImageServerOption(id = "data-saver", label = "Сжатие (быстрее)"),
+        ImageServerOption(id = "data", label = "Оригинал (HD)")
+    )
+
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> =
+        getChapterPages(chapter, null)
+
+    override suspend fun getChapterPages(chapter: ChapterItem, preferredServerId: String?): List<PageItem> {
         val raw = client.getString("$apiBase/at-home/server/${chapter.id}", headers)
         val root = JsonParser.parseString(raw).asJsonObject
         val baseUrl = root.str("baseUrl").trimEnd('/')
         val chObj = root.obj("chapter") ?: return emptyList()
         val hash = chObj.str("hash")
-        val dataArr = chObj.getAsJsonArray("dataSaver")?.takeIf { it.size() > 0 }
-            ?: chObj.getAsJsonArray("data")
-            ?: return emptyList()
-        val quality = if (chObj.getAsJsonArray("dataSaver")?.size() ?: 0 > 0) "data-saver" else "data"
+        val wantOriginal = preferredServerId == "data"
+        val origArr = chObj.getAsJsonArray("data")?.takeIf { it.size() > 0 }
+        val saverArr = chObj.getAsJsonArray("dataSaver")?.takeIf { it.size() > 0 }
+        val (quality, dataArr) = if (wantOriginal && origArr != null) {
+            "data" to origArr
+        } else if (saverArr != null) {
+            "data-saver" to saverArr
+        } else if (origArr != null) {
+            "data" to origArr
+        } else {
+            return emptyList()
+        }
 
         return dataArr.mapIndexed { idx, el ->
             PageItem(

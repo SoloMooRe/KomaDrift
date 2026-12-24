@@ -141,6 +141,12 @@ data class PageItem(
     val referer: String? = null
 )
 
+data class ImageServerOption(
+    val id: String,
+    val label: String,
+    val url: String = ""
+)
+
 sealed class ChapterContent {
     data class Pages(val pages: List<PageItem>, val isOffline: Boolean) : ChapterContent()
     data class NovelText(val title: String, val paragraphs: List<String>, val isOffline: Boolean) : ChapterContent()

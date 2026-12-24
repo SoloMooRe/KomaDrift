@@ -4,6 +4,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonParser
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.MangaDetails
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.MangaLanguage
@@ -36,7 +37,7 @@ class SocialLibSource(
     )
 
     @Volatile
-    private var cachedImageServer: String? = null
+    private var cachedServers: List<ImageServerOption>? = null
 
     override fun cookieDomains(): List<String> = listOf(
         info.baseUrl,
@@ -44,39 +45,49 @@ class SocialLibSource(
         "https://auth.lib.social"
     )
 
-    private suspend fun getImageServerBase(): String {
-        cachedImageServer?.let { return it }
+    override suspend fun getAvailableImageServers(): List<ImageServerOption> {
+        if (info.contentType == ContentType.RANOBE) return emptyList()
+        cachedServers?.let { return it }
         return try {
             val raw = client.getString("$apiBase/constants?fields[]=imageServers", apiHeaders)
             val root = JsonParser.parseString(raw).asJsonObject
             val servers = root.obj("data")?.getAsJsonArray("imageServers")
-            var chosen: String? = null
+            val result = mutableListOf<ImageServerOption>()
             if (servers != null) {
                 for (el in servers) {
                     val obj = el.asJsonObject
                     val id = obj.str("id")
-                    val url = obj.str("url")
+                    val label = obj.str("label").ifBlank { id }
+                    val url = obj.str("url").trimEnd('/')
                     val siteIds = obj.getAsJsonArray("site_ids")
                     val matchesSite = siteIds == null || siteIds.any { it.asInt == siteId }
-                    if (matchesSite && url.startsWith("http")) {
-                        if (id == "compress" || id == "download") {
-                            chosen = url.trimEnd('/')
-                            break
-                        } else if (chosen == null && (id == "main" || id == "secondary")) {
-                            chosen = url.trimEnd('/')
-                        }
+                    if (matchesSite && id != "crop" && url.startsWith("http")) {
+                        result.add(ImageServerOption(id = id, label = label, url = url))
                     }
                 }
             }
-            (chosen ?: fallbackImageServer).also { cachedImageServer = it }
+            val finalList = result.distinctBy { it.id }.ifEmpty {
+                listOf(ImageServerOption("compress", "Сжатия", fallbackImageServer))
+            }
+            finalList.also { cachedServers = it }
         } catch (_: Exception) {
-            fallbackImageServer
+            listOf(ImageServerOption("compress", "Сжатия", fallbackImageServer))
         }
+    }
+
+    private suspend fun resolveImageServerBase(preferredServerId: String?): String {
+        val list = getAvailableImageServers()
+        if (!preferredServerId.isNullOrBlank()) {
+            list.firstOrNull { it.id == preferredServerId }?.url?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return list.firstOrNull { it.id == "compress" || it.id == "download" }?.url
+            ?: list.firstOrNull()?.url
+            ?: fallbackImageServer
     }
 
     override suspend fun getPopular(language: MangaLanguage, page: Int): List<MangaItem> {
         if (language == MangaLanguage.EN) return emptyList()
-        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=views", apiHeaders)
+        val raw = client.getString("$apiBase/manga?site_id[]=$siteId&page=$page&sort_by=rate_avg", apiHeaders)
         return parseList(raw)
     }
 
@@ -238,12 +249,15 @@ class SocialLibSource(
         }
     }
 
-    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> {
+    override suspend fun getChapterPages(chapter: ChapterItem): List<PageItem> =
+        getChapterPages(chapter, null)
+
+    override suspend fun getChapterPages(chapter: ChapterItem, preferredServerId: String?): List<PageItem> {
         if (info.contentType == ContentType.RANOBE) return emptyList()
         val raw = client.getString(buildChapterUrl(chapter), apiHeaders)
         val data = JsonParser.parseString(raw).asJsonObject.obj("data") ?: return emptyList()
         val pagesArr = data.getAsJsonArray("pages") ?: return emptyList()
-        val serverBase = getImageServerBase()
+        val serverBase = resolveImageServerBase(preferredServerId)
 
         return pagesArr.mapIndexedNotNull { index, el ->
             val path = el.asJsonObject.str("url")
