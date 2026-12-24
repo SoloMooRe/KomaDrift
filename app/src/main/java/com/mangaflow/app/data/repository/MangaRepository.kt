@@ -38,6 +38,7 @@ class MangaRepository(
     private val downloadDao: DownloadDao
 ) {
     private val mangaMemoryCache = ConcurrentHashMap<String, MangaItem>()
+    private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
     private val chaptersMemoryCache = ConcurrentHashMap<String, List<ChapterItem>>()
 
     fun cacheManga(manga: MangaItem) {
@@ -113,6 +114,7 @@ class MangaRepository(
             try {
                 val details = source.getMangaDetails(baseManga, language)
                 cacheManga(details.manga)
+                detailsMemoryCache[uniqueKey] = details
                 chaptersMemoryCache[uniqueKey] = details.chapters
 
                 if (dbEntity != null) {
@@ -245,13 +247,86 @@ class MangaRepository(
         libraryDao.removeFromLibrary(uniqueKey)
     }
 
+    /**
+     * Automatically adds an opened title to Library under "Читаю" (or moves from "В планах" to "Читаю"),
+     * records the last opened/read chapter, and keeps every previously read chapter preserved.
+     */
+    suspend fun markChapterOpened(
+        mangaKey: String,
+        chapter: ChapterItem
+    ) {
+        val now = System.currentTimeMillis()
+        val existing = libraryDao.getManga(mangaKey)
+        val cachedDetails = detailsMemoryCache[mangaKey]
+        val cachedManga = cachedDetails?.manga ?: mangaMemoryCache[mangaKey]
+
+        if (existing == null && cachedManga != null) {
+            libraryDao.upsert(
+                LibraryMangaEntity(
+                    uniqueKey = cachedManga.uniqueKey,
+                    sourceId = cachedManga.sourceId,
+                    sourceName = cachedManga.sourceName,
+                    mangaId = cachedManga.id,
+                    title = cachedManga.title,
+                    altTitle = cachedManga.altTitle,
+                    coverUrl = cachedManga.coverUrl,
+                    languageCode = cachedManga.language.code,
+                    contentTypeKey = cachedManga.contentType.key,
+                    categoryKey = LibraryCategory.READING.key,
+                    description = cachedDetails?.description.orEmpty(),
+                    author = cachedDetails?.author.orEmpty(),
+                    status = cachedDetails?.status ?: cachedManga.status,
+                    genresCsv = cachedDetails?.genres?.joinToString(",").orEmpty(),
+                    extraRef = cachedManga.extraRef,
+                    inLibrary = true,
+                    addedAt = now,
+                    lastReadAt = now,
+                    lastReadChapterId = chapter.id,
+                    lastReadChapterTitle = chapter.displayTitle
+                )
+            )
+        } else if (existing != null) {
+            val shouldMoveToReading = !existing.inLibrary || existing.category == LibraryCategory.PLANNED
+            val nextCategory = if (shouldMoveToReading) LibraryCategory.READING.key else existing.categoryKey
+            libraryDao.upsert(
+                existing.copy(
+                    inLibrary = true,
+                    categoryKey = nextCategory,
+                    lastReadAt = now,
+                    lastReadChapterId = chapter.id,
+                    lastReadChapterTitle = chapter.displayTitle
+                )
+            )
+        }
+
+        // Preserve existing read flag if already read; record chapter in progress immediately
+        val prevProgress = progressDao.getProgress(chapter.uniqueKey)
+        progressDao.upsert(
+            ChapterProgressEntity(
+                chapterKey = chapter.uniqueKey,
+                mangaKey = mangaKey,
+                chapterId = chapter.id,
+                lastPage = prevProgress?.lastPage ?: 0,
+                totalPages = prevProgress?.totalPages ?: 0,
+                isRead = prevProgress?.isRead ?: false,
+                updatedAt = now
+            )
+        )
+    }
+
     suspend fun saveReadingProgress(
         mangaKey: String,
         chapter: ChapterItem,
         pageIndex: Int,
         totalPages: Int
     ) {
-        val isRead = totalPages > 0 && pageIndex >= (totalPages - 2).coerceAtLeast(0)
+        val now = System.currentTimeMillis()
+        // Mark chapter read once user opens/scrolls past 40% or last 2 pages; never unmark read chapters!
+        val reachedThreshold = totalPages > 0 && (
+            pageIndex >= (totalPages - 2).coerceAtLeast(0) ||
+                (totalPages <= 3) ||
+                (pageIndex.toFloat() / totalPages.toFloat() >= 0.5f)
+            )
         val existing = progressDao.getProgress(chapter.uniqueKey)
         progressDao.upsert(
             ChapterProgressEntity(
@@ -260,16 +335,21 @@ class MangaRepository(
                 chapterId = chapter.id,
                 lastPage = pageIndex,
                 totalPages = totalPages,
-                isRead = isRead || (existing?.isRead == true),
-                updatedAt = System.currentTimeMillis()
+                isRead = reachedThreshold || (existing?.isRead == true),
+                updatedAt = now
             )
         )
-        libraryDao.updateLastRead(
-            uniqueKey = mangaKey,
-            timestamp = System.currentTimeMillis(),
-            chapterId = chapter.id,
-            chapterTitle = chapter.displayTitle
-        )
+        val lib = libraryDao.getManga(mangaKey)
+        if (lib != null) {
+            libraryDao.updateLastRead(
+                uniqueKey = mangaKey,
+                timestamp = now,
+                chapterId = chapter.id,
+                chapterTitle = chapter.displayTitle
+            )
+        } else {
+            markChapterOpened(mangaKey, chapter)
+        }
     }
 
     suspend fun getSavedPage(chapterKey: String): Int {

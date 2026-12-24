@@ -156,29 +156,57 @@ class SocialLibSource(
                 val volume = obj.str("volume")
                 val number = obj.str("number")
                 val name = obj.str("name")
-                val branches = obj.getAsJsonArray("branches")
-                val firstBranch = branches?.firstOrNull()?.asJsonObject
-                val branchId = firstBranch?.str("branch_id").orEmpty()
-                val date = firstBranch?.str("created_at")?.take(10).orEmpty()
-                val scanlator = firstBranch?.getAsJsonArray("teams")
-                    ?.firstOrNull()?.asJsonObject?.str("name").orEmpty()
                 val isBundle = obj.get("bundle_id")?.let { !it.isJsonNull } == true
-                chapters.add(
-                    ChapterItem(
-                        sourceId = info.id,
-                        mangaId = manga.id,
-                        id = chId.ifBlank { "${volume}_${number}" },
-                        title = name,
-                        number = number,
-                        volume = volume,
-                        language = MangaLanguage.RU,
-                        contentType = info.contentType,
-                        scanlator = scanlator,
-                        date = date,
-                        isPaid = isBundle,
-                        extraRef = "$slugUrl|$volume|$number|$branchId"
+                val branches = obj.getAsJsonArray("branches")
+                if (branches != null && branches.size() > 0) {
+                    for (bEl in branches) {
+                        val bObj = bEl.asJsonObject
+                        val branchId = bObj.str("branch_id")
+                        val bRecordId = bObj.str("id")
+                        val date = bObj.str("created_at").take(10)
+                        val scanlator = bObj.getAsJsonArray("teams")
+                            ?.mapNotNull { it.asJsonObject.str("name").takeIf(String::isNotBlank) }
+                            ?.joinToString(" & ")
+                            .orEmpty()
+                        val uniqueChapterId = when {
+                            bRecordId.isNotBlank() && branches.size() > 1 -> bRecordId
+                            branchId.isNotBlank() && branches.size() > 1 -> "${chId}_b$branchId"
+                            chId.isNotBlank() -> chId
+                            else -> "${volume}_${number}"
+                        }
+                        chapters.add(
+                            ChapterItem(
+                                sourceId = info.id,
+                                mangaId = manga.id,
+                                id = uniqueChapterId,
+                                title = name,
+                                number = number,
+                                volume = volume,
+                                language = MangaLanguage.RU,
+                                contentType = info.contentType,
+                                scanlator = scanlator,
+                                date = date,
+                                isPaid = isBundle,
+                                extraRef = "$slugUrl|$volume|$number|$branchId"
+                            )
+                        )
+                    }
+                } else {
+                    chapters.add(
+                        ChapterItem(
+                            sourceId = info.id,
+                            mangaId = manga.id,
+                            id = chId.ifBlank { "${volume}_${number}" },
+                            title = name,
+                            number = number,
+                            volume = volume,
+                            language = MangaLanguage.RU,
+                            contentType = info.contentType,
+                            isPaid = isBundle,
+                            extraRef = "$slugUrl|$volume|$number|"
+                        )
                     )
-                )
+                }
             }
         }
 

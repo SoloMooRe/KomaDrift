@@ -1,5 +1,6 @@
 package com.mangaflow.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,10 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,29 +25,40 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +84,7 @@ import com.mangaflow.app.ui.theme.AmberWarn
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MangaDetailsScreen(
     mangaKey: String,
@@ -89,7 +105,10 @@ fun MangaDetailsScreen(
     var expandDescription by remember { mutableStateOf(false) }
     var reverseOrder by remember { mutableStateOf(false) }
     var chapterLangFilter by remember { mutableStateOf(MangaLanguage.ALL) }
+    var selectedTranslator by remember { mutableStateOf<String?>(null) } // null = Все переводчики
     var showCategorySheet by remember { mutableStateOf(false) }
+    var showTranslatorSheet by remember { mutableStateOf(false) }
+    var showDownloadSheet by remember { mutableStateOf(false) }
 
     val readChapterIds = remember(progressList) {
         progressList.filter { it.isRead }.map { it.chapterId }.toSet()
@@ -114,25 +133,39 @@ fun MangaDetailsScreen(
 
     LaunchedEffect(mangaKey) { loadDetails() }
 
-    val displayedChapters = remember(details, reverseOrder, chapterLangFilter) {
+    val translatorsWithCounts = remember(details) {
+        details?.chapters.orEmpty()
+            .filter { it.scanlator.isNotBlank() }
+            .groupingBy { it.scanlator }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
+    val hasMultipleTranslators = translatorsWithCounts.size > 1
+
+    val displayedChapters = remember(details, reverseOrder, chapterLangFilter, selectedTranslator) {
         val base = details?.chapters.orEmpty().filter { ch ->
-            chapterLangFilter == MangaLanguage.ALL || ch.language == chapterLangFilter
+            (chapterLangFilter == MangaLanguage.ALL || ch.language == chapterLangFilter) &&
+                (selectedTranslator == null || ch.scanlator == selectedTranslator)
         }
         if (reverseOrder) base.reversed() else base
     }
 
-    val continueChapter: ChapterItem? = remember(details, libraryEntity, readChapterIds) {
-        val list = details?.chapters.orEmpty()
-        if (list.isEmpty()) null
+    val lastReadId = libraryEntity?.lastReadChapterId
+    val continueChapter: ChapterItem? = remember(displayedChapters, details, lastReadId, readChapterIds) {
+        val all = details?.chapters.orEmpty()
+        if (all.isEmpty()) null
         else {
-            val lastId = libraryEntity?.lastReadChapterId
-            list.firstOrNull { it.id == lastId }
-                ?: list.lastOrNull { it.id !in readChapterIds }
-                ?: list.last()
+            all.firstOrNull { it.id == lastReadId }
+                ?: displayedChapters.lastOrNull { it.id !in readChapterIds }
+                ?: displayedChapters.lastOrNull()
+                ?: all.last()
         }
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             CompactTopBar(
                 title = details?.manga?.title ?: "Загрузка...",
@@ -149,8 +182,15 @@ fun MangaDetailsScreen(
                     onClick = { onOpenReader(mangaKey, continueChapter.id) },
                     icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
                     text = {
-                        Text(if (libraryEntity?.lastReadChapterId != null) "Продолжить" else "Читать")
-                    }
+                        Text(
+                            text = if (lastReadId != null) {
+                                "Продолжить"
+                            } else {
+                                "Читать"
+                            }
+                        )
+                    },
+                    modifier = Modifier.navigationBarsPadding()
                 )
             }
         }
@@ -190,7 +230,7 @@ fun MangaDetailsScreen(
                 val inLib = libraryEntity?.inLibrary == true
 
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 84.dp),
+                    contentPadding = PaddingValues(bottom = 104.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -262,54 +302,86 @@ fun MangaDetailsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                val lastChTitle = libraryEntity?.lastReadChapterTitle
+                                if (!lastChTitle.isNullOrBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "Последняя: $lastChTitle",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
 
+                    // Action row: Library Category + Download Chapters Picker + Translator Picker
                     item {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
-                                onClick = { showCategorySheet = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (inLib) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = if (inLib) libraryEntity!!.category.labelRu else "В библиотеку",
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Button(
+                                    onClick = { showCategorySheet = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (inLib) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = if (inLib) libraryEntity!!.category.labelRu else "В библиотеку",
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    enabled = d.chapters.isNotEmpty(),
+                                    onClick = { showDownloadSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Скачать главы", fontSize = 13.sp, maxLines = 1)
+                                }
                             }
 
-                            OutlinedButton(
-                                enabled = displayedChapters.isNotEmpty(),
-                                onClick = {
-                                    val toDownload = displayedChapters
-                                        .filter { it.uniqueKey !in downloadedKeys && !it.isPaid }
-                                        .take(10)
-                                    repository.downloadManager.enqueueBatch(d.manga, toDownload)
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Скачать (10)", fontSize = 13.sp, maxLines = 1)
+                            if (hasMultipleTranslators) {
+                                OutlinedButton(
+                                    onClick = { showTranslatorSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(36.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Переводчик: ${selectedTranslator ?: "Все (${translatorsWithCounts.size})"}",
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -395,6 +467,7 @@ fun MangaDetailsScreen(
                     } else {
                         items(displayedChapters, key = { it.uniqueKey }) { chapter ->
                             val isRead = chapter.id in readChapterIds
+                            val isLastRead = chapter.id == lastReadId
                             val isDownloaded = chapter.uniqueKey in downloadedKeys
                             val task = activeTasks[chapter.uniqueKey]
                             val isDownloading = task != null &&
@@ -403,6 +476,10 @@ fun MangaDetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        if (isLastRead) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                                    )
                                     .clickable { onOpenReader(mangaKey, chapter.id) }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -412,8 +489,8 @@ fun MangaDetailsScreen(
                                         if (isRead) {
                                             Icon(
                                                 imageVector = Icons.Rounded.CheckCircle,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                contentDescription = "Прочитано",
+                                                tint = MintSuccess.copy(alpha = 0.75f),
                                                 modifier = Modifier
                                                     .size(14.dp)
                                                     .padding(end = 3.dp)
@@ -432,14 +509,25 @@ fun MangaDetailsScreen(
                                         Text(
                                             text = chapter.displayTitle,
                                             fontSize = 13.5.sp,
-                                            fontWeight = if (isRead) FontWeight.Normal else FontWeight.Medium,
-                                            color = if (isRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = when {
+                                                isLastRead -> FontWeight.Bold
+                                                isRead -> FontWeight.Normal
+                                                else -> FontWeight.Medium
+                                            },
+                                            color = when {
+                                                isLastRead -> MaterialTheme.colorScheme.primary
+                                                isRead -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(chapter.language.badge, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                        if (isLastRead) {
+                                            Text("Последняя", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.secondary)
+                                        }
                                         if (chapter.date.isNotBlank()) {
                                             Text(chapter.date, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
@@ -516,5 +604,336 @@ fun MangaDetailsScreen(
             onRemove = { scope.launch { repository.removeFromLibrary(mangaKey) } },
             onDismiss = { showCategorySheet = false }
         )
+    }
+
+    if (showTranslatorSheet && hasMultipleTranslators) {
+        TranslatorPickerSheet(
+            translators = translatorsWithCounts,
+            selected = selectedTranslator,
+            totalChapters = details?.chapters?.size ?: 0,
+            onSelect = { selectedTranslator = it },
+            onDismiss = { showTranslatorSheet = false }
+        )
+    }
+
+    if (showDownloadSheet && details != null) {
+        DownloadChaptersSheet(
+            allChapters = details!!.chapters.filter {
+                chapterLangFilter == MangaLanguage.ALL || it.language == chapterLangFilter
+            },
+            translators = translatorsWithCounts,
+            initialTranslator = selectedTranslator,
+            downloadedKeys = downloadedKeys,
+            onDownload = { chosen ->
+                repository.downloadManager.enqueueBatch(details!!.manga, chosen)
+                showDownloadSheet = false
+            },
+            onDismiss = { showDownloadSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TranslatorPickerSheet(
+    translators: List<Pair<String, Int>>,
+    selected: String?,
+    totalChapters: Int,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        ) {
+            Text(
+                text = "Выбор переводчика",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            ListItem(
+                headlineContent = {
+                    Text(
+                        text = "Все переводчики ($totalChapters гл.)",
+                        fontWeight = if (selected == null) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                },
+                trailingContent = {
+                    if (selected == null) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                },
+                modifier = Modifier.clickable {
+                    onSelect(null)
+                    onDismiss()
+                }
+            )
+            translators.forEach { (name, count) ->
+                val isSel = selected == name
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            text = "$name ($count гл.)",
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    trailingContent = {
+                        if (isSel) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    modifier = Modifier.clickable {
+                        onSelect(name)
+                        onDismiss()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadChaptersSheet(
+    allChapters: List<ChapterItem>,
+    translators: List<Pair<String, Int>>,
+    initialTranslator: String?,
+    downloadedKeys: Set<String>,
+    onDownload: (List<ChapterItem>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var chosenTranslator by remember {
+        mutableStateOf(
+            initialTranslator ?: translators.firstOrNull()?.first?.takeIf { translators.size > 1 }
+        )
+    }
+
+    val availableChapters = remember(allChapters, chosenTranslator, downloadedKeys) {
+        allChapters
+            .filter { ch ->
+                !ch.isPaid &&
+                    ch.uniqueKey !in downloadedKeys &&
+                    (chosenTranslator == null || ch.scanlator == chosenTranslator)
+            }
+            .reversed() // chronological order: Chapter 1 -> latest
+    }
+
+    val selectedKeys = remember(chosenTranslator) { mutableStateListOf<String>() }
+    var customCount by remember(availableChapters.size) {
+        mutableIntStateOf(minOf(10, availableChapters.size.coerceAtLeast(1)))
+    }
+
+    fun selectFirstN(n: Int) {
+        selectedKeys.clear()
+        availableChapters.take(n.coerceIn(0, availableChapters.size)).forEach {
+            selectedKeys.add(it.uniqueKey)
+        }
+    }
+
+    LaunchedEffect(availableChapters) {
+        selectFirstN(minOf(10, availableChapters.size))
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = "Скачать главы (оффлайн)",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Spacer(Modifier.height(6.dp))
+
+            // Translator filter inside download sheet
+            if (translators.size > 1) {
+                Text("Переводчик:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CompactChip(
+                        label = "Все",
+                        selected = chosenTranslator == null,
+                        onClick = { chosenTranslator = null }
+                    )
+                    translators.forEach { (name, count) ->
+                        CompactChip(
+                            label = "$name ($count)",
+                            selected = chosenTranslator == name,
+                            onClick = { chosenTranslator = name }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
+            if (availableChapters.isEmpty()) {
+                Text(
+                    text = "Все доступные бесплатные главы уже скачаны!",
+                    fontSize = 13.sp,
+                    color = MintSuccess,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            } else {
+                // Quick count presets + Выбрать все
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(5, 10, 25, 50).filter { it < availableChapters.size }.forEach { preset ->
+                        CompactChip(
+                            label = "$preset гл.",
+                            selected = selectedKeys.size == preset,
+                            onClick = {
+                                customCount = preset
+                                selectFirstN(preset)
+                            }
+                        )
+                    }
+                    CompactChip(
+                        label = "Выбрать все (${availableChapters.size})",
+                        selected = selectedKeys.size == availableChapters.size,
+                        onClick = {
+                            if (selectedKeys.size == availableChapters.size) {
+                                selectedKeys.clear()
+                            } else {
+                                customCount = availableChapters.size
+                                selectFirstN(availableChapters.size)
+                            }
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                // Custom count stepper
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Количество глав:", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                customCount = (customCount - 1).coerceAtLeast(1)
+                                selectFirstN(customCount)
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Меньше", modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "${selectedKeys.size} / ${availableChapters.size}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                customCount = (customCount + 1).coerceAtMost(availableChapters.size)
+                                selectFirstN(customCount)
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Больше", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                // Manual chapter selection list
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                ) {
+                    items(availableChapters, key = { it.uniqueKey }) { ch ->
+                        val checked = ch.uniqueKey in selectedKeys
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (checked) selectedKeys.remove(ch.uniqueKey)
+                                    else selectedKeys.add(ch.uniqueKey)
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    if (it) {
+                                        if (ch.uniqueKey !in selectedKeys) selectedKeys.add(ch.uniqueKey)
+                                    } else {
+                                        selectedKeys.remove(ch.uniqueKey)
+                                    }
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ch.displayTitle,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ch.scanlator.isNotBlank()) {
+                                    Text(
+                                        text = ch.scanlator,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                        Text("Отмена")
+                    }
+                    Button(
+                        enabled = selectedKeys.isNotEmpty(),
+                        onClick = {
+                            val chosenSet = selectedKeys.toSet()
+                            onDownload(availableChapters.filter { it.uniqueKey in chosenSet })
+                        },
+                        modifier = Modifier.weight(2f)
+                    ) {
+                        Text("Скачать (${selectedKeys.size})")
+                    }
+                }
+            }
+        }
     }
 }

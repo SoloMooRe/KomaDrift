@@ -63,23 +63,7 @@ class AppUpdateManager(
     }
 
     suspend fun checkForUpdates(silentIfUpToDate: Boolean = false) {
-        val repoSlug = normalizeRepoSlug(preferences.githubRepo.value)
-        if (repoSlug == null) {
-            if (!silentIfUpToDate) {
-                _state.value = UpdateUiState.Error(
-                    "Некорректный адрес репозитория. Укажите в формате owner/repo (например: user/KomaDrift)."
-                )
-            }
-            return
-        }
-        if (repoSlug.startsWith("your-username/", ignoreCase = true)) {
-            if (!silentIfUpToDate) {
-                _state.value = UpdateUiState.Error(
-                    "Укажите ваш GitHub-репозиторий (owner/repo) в настройках обновлений ниже."
-                )
-            }
-            return
-        }
+        val repoSlug = normalizeRepoSlug(BuildConfig.GITHUB_REPO) ?: "SoloMooRe/KomaDrift"
 
         if (!silentIfUpToDate) {
             _state.value = UpdateUiState.Checking

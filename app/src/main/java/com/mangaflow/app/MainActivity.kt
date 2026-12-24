@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -55,6 +58,7 @@ import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.ui.components.AppUpdateDialogHost
+import com.mangaflow.app.ui.screens.AccountsScreen
 import com.mangaflow.app.ui.screens.CatalogScreen
 import com.mangaflow.app.ui.screens.DownloadsScreen
 import com.mangaflow.app.ui.screens.LibraryScreen
@@ -69,6 +73,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // True edge-to-edge + display cutout support for tall displays (2436x1080, 3168x1440, 20:9/21:9)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+
         val container = (application as MangaFlowApp).container
         val repository = container.repository
         val updateManager = container.updateManager
@@ -79,6 +94,12 @@ class MainActivity : ComponentActivity() {
             val highRefresh by repository.preferences.highRefreshRate.collectAsState()
             val autoCheckUpdates by repository.preferences.autoCheckUpdates.collectAsState()
             val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+
+            LaunchedEffect(darkTheme) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
 
             LaunchedEffect(highRefresh) {
                 applyDisplayRefreshRate(highRefresh)
@@ -168,7 +189,12 @@ private fun MangaFlowRoot(
         navController.navigate("weblogin/${Uri.encode(sourceId)}")
     }
 
+    fun openAccounts() {
+        navController.navigate("accounts")
+    }
+
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
                 CompactBottomBar(
@@ -223,6 +249,13 @@ private fun MangaFlowRoot(
                     repository = repository,
                     updateManager = updateManager,
                     activeRefreshRateHz = activeRefreshRateHz,
+                    onOpenAccounts = ::openAccounts
+                )
+            }
+            composable("accounts") {
+                AccountsScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() },
                     onOpenWebLogin = ::openWebLogin
                 )
             }

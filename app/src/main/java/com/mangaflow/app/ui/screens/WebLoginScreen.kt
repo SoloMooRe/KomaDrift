@@ -6,137 +6,260 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.google.gson.JsonParser
 import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.repository.MangaRepository
+import com.mangaflow.app.ui.components.CompactTopBar
+import kotlinx.coroutines.launch
 
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebLoginScreen(
     sourceId: String,
     repository: MangaRepository,
     onBack: () -> Unit
 ) {
-    val sourceInfo = remember(sourceId) { repository.sourceRegistry.getById(sourceId)?.info }
+    val source = remember(sourceId) { repository.sourceRegistry.getById(sourceId) }
+    val sourceInfo = source?.info
+    val scope = rememberCoroutineScope()
+
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    var errorBanner by remember { mutableStateOf<String?>(null) }
 
-    fun saveSessionAndExit() {
+    fun verifyAndSaveSession() {
+        val wv = webViewRef ?: return
+        verifying = true
+        errorBanner = null
         CookieManager.getInstance().flush()
-        val wv = webViewRef
-        if (wv != null) {
-            // Try to grab SPA access token if present in localStorage (used by MangaLib / ReManga)
-            val js = """
-                (function() {
-                    try {
-                        var keys = ['auth', 'token', 'access_token', 'auth_token'];
-                        for (var i = 0; i < keys.length; i++) {
-                            var v = localStorage.getItem(keys[i]);
-                            if (!v) continue;
-                            if (v.startsWith('{')) {
-                                var parsed = JSON.parse(v);
-                                if (parsed && parsed.token && parsed.token.access_token) return parsed.token.access_token;
-                                if (parsed && parsed.access_token) return parsed.access_token;
-                            } else if (v.length > 20) {
-                                return v.replace(/^"|"$/g, '');
-                            }
+
+        val js = """
+            (function() {
+                var result = { token: '', user: '', domLoggedIn: false, url: location.href };
+                try {
+                    var keys = ['auth', 'token', 'access_token', 'auth_token', 'user'];
+                    for (var i = 0; i < keys.length; i++) {
+                        var v = localStorage.getItem(keys[i]);
+                        if (!v) continue;
+                        if (v.startsWith('{')) {
+                            var p = JSON.parse(v);
+                            if (p && p.token && p.token.access_token) result.token = String(p.token.access_token);
+                            else if (p && p.access_token) result.token = String(p.access_token);
+                            if (p && p.auth && p.auth.username) result.user = String(p.auth.username);
+                            else if (p && p.user && p.user.username) result.user = String(p.user.username);
+                            else if (p && p.username) result.user = String(p.username);
+                        } else if (v.length > 25 && (keys[i].indexOf('token') >= 0)) {
+                            result.token = v.replace(/^"|"$/g, '');
                         }
-                    } catch (e) {}
-                    return '';
-                })();
-            """.trimIndent()
-            wv.evaluateJavascript(js) { raw ->
-                val token = raw?.trim()?.removeSurrounding("\"")?.takeIf { it != "null" }.orEmpty()
-                repository.markWebViewLoggedIn(
-                    sourceId = sourceId,
-                    label = "Аккаунт (${sourceInfo?.name ?: sourceId})",
-                    extractedToken = token
-                )
-                onBack()
+                    }
+                    if (typeof window.current_user_id !== 'undefined' && window.current_user_id) {
+                        result.domLoggedIn = true;
+                    }
+                    var hasLogout = document.querySelector('a[href*="logout"], a[href*="logoff"], a[href*="signout"], button[data-logout]') !== null;
+                    var hasLoginInput = document.querySelector('input[type="password"]') !== null;
+                    if (hasLogout && !hasLoginInput) {
+                        result.domLoggedIn = true;
+                    }
+                } catch (e) {}
+                return JSON.stringify(result);
+            })();
+        """.trimIndent()
+
+        wv.evaluateJavascript(js) { rawJsResult ->
+            scope.launch {
+                try {
+                    val decoded = rawJsResult?.let {
+                        try {
+                            JsonParser.parseString(it).asString
+                        } catch (_: Exception) {
+                            ""
+                        }
+                    }.orEmpty()
+
+                    var token = ""
+                    var username = ""
+                    var domLoggedIn = false
+                    var currentUrl = wv.url.orEmpty()
+
+                    if (decoded.startsWith("{")) {
+                        val obj = JsonParser.parseString(decoded).asJsonObject
+                        token = obj.get("token")?.asString.orEmpty()
+                        username = obj.get("user")?.asString.orEmpty()
+                        domLoggedIn = obj.get("domLoggedIn")?.asBoolean == true
+                        currentUrl = obj.get("url")?.asString.orEmpty().ifBlank { currentUrl }
+                    }
+
+                    val cm = CookieManager.getInstance()
+                    val domains = source?.cookieDomains() ?: listOfNotNull(sourceInfo?.baseUrl)
+                    val allCookies = domains.mapNotNull { cm.getCookie(it) }.joinToString("; ")
+                    val cookieMap = allCookies.split(";")
+                        .mapNotNull { part ->
+                            val idx = part.indexOf('=')
+                            if (idx > 0) part.substring(0, idx).trim() to part.substring(idx + 1).trim() else null
+                        }
+                        .toMap()
+
+                    // Site-specific real authentication checks (ignores anti-bot/guest cookies like __ddg*, JSESSIONID, _ym_*)
+                    val hasRealAuthCookie = when (sourceId) {
+                        "mangalib", "hentailib", "slashlib", "ranobelib" ->
+                            token.length > 20 || cookieMap.keys.any { k ->
+                                k.contains("remember_web", ignoreCase = true) || k.equals("token", ignoreCase = true)
+                            }
+                        "remanga" ->
+                            token.length > 20 || cookieMap.keys.any { k ->
+                                k.equals("token", ignoreCase = true) || k.equals("user", ignoreCase = true)
+                            }
+                        "readmanga", "seimanga", "selfmanga", "mintmanga", "librebook", "selflib" ->
+                            domLoggedIn || cookieMap.keys.any { k ->
+                                k.contains("REMEMBER_ME", ignoreCase = true) ||
+                                    k.equals("grouple_user", ignoreCase = true) ||
+                                    k.equals("user_id", ignoreCase = true)
+                            }
+                        "mangadex" ->
+                            token.length > 20 || cookieMap.keys.any { k ->
+                                k.contains("KEYCLOAK_IDENTITY", ignoreCase = true) ||
+                                    k.contains("auth", ignoreCase = true)
+                            }
+                        else -> {
+                            val stillOnLoginPage = currentUrl.contains("/login", ignoreCase = true) ||
+                                currentUrl.contains("/signin", ignoreCase = true) ||
+                                currentUrl.contains("/auth", ignoreCase = true)
+                            domLoggedIn && !stillOnLoginPage
+                        }
+                    }
+
+                    val verified = hasRealAuthCookie || token.length > 20 || domLoggedIn
+
+                    if (!verified) {
+                        errorBanner = "Вход не обнаружен. Сначала войдите в аккаунт на сайте, затем нажмите «Готово»."
+                        verifying = false
+                    } else {
+                        val label = username.ifBlank { "Аккаунт (${sourceInfo?.name ?: sourceId})" }
+                        repository.markWebViewLoggedIn(
+                            sourceId = sourceId,
+                            label = label,
+                            extractedToken = token
+                        )
+                        verifying = false
+                        onBack()
+                    }
+                } catch (_: Exception) {
+                    errorBanner = "Не удалось проверить статус входа. Убедитесь, что вы вошли в аккаунт."
+                    verifying = false
+                }
             }
-        } else {
-            repository.markWebViewLoggedIn(sourceId, "Аккаунт (${sourceInfo?.name ?: sourceId})")
-            onBack()
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Вход: ${sourceInfo?.name ?: sourceId}") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
-                    }
-                },
-                actions = {
-                    Button(
-                        onClick = { saveSessionAndExit() },
-                        modifier = Modifier.padding(end = 8.dp)
-                    ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null)
-                        Text(" Готово")
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+    ) {
+        CompactTopBar(
+            title = "Вход: ${sourceInfo?.name ?: sourceId}",
+            leading = {
+                IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад", modifier = Modifier.size(20.dp))
+                }
+            },
+            actions = {
+                Button(
+                    enabled = !verifying,
+                    onClick = { verifyAndSaveSession() },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    if (verifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Готово", fontSize = 12.sp)
                     }
                 }
+            }
+        )
+
+        if (progress in 1..99) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth()
             )
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            if (progress in 1..99) {
-                LinearProgressIndicator(
-                    progress = { progress / 100f },
-                    modifier = Modifier.fillMaxWidth()
+
+        if (!errorBanner.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(0.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = errorBanner!!,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.userAgentString = NetworkConstants.USER_AGENT
-                        webViewClient = WebViewClient()
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                progress = newProgress
-                            }
-                        }
-                        loadUrl(sourceInfo?.loginUrl ?: "https://mangalib.me")
-                        webViewRef = this
-                    }
-                }
-            )
         }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.userAgentString = NetworkConstants.USER_AGENT
+                    webViewClient = WebViewClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            progress = newProgress
+                        }
+                    }
+                    loadUrl(sourceInfo?.loginUrl ?: "https://mangalib.me")
+                    webViewRef = this
+                }
+            }
+        )
     }
 }

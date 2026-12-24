@@ -8,6 +8,9 @@ import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.SourceInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -142,45 +145,64 @@ class ReMangaSource(
         ).ifBlank { manga.coverUrl }
 
         val branches = data.getAsJsonArray("branches")
-        val branchId = branches?.firstOrNull()?.asJsonObject?.str("id").orEmpty()
+        val branchInfos = mutableListOf<Pair<String, String>>()
+        branches?.take(4)?.forEach { bEl ->
+            val bObj = bEl.asJsonObject
+            val bId = bObj.str("id")
+            val bName = bObj.getAsJsonArray("publishers")
+                ?.mapNotNull { it.asJsonObject.str("name").takeIf(String::isNotBlank) }
+                ?.joinToString(" & ")
+                .orEmpty()
+            if (bId.isNotBlank()) branchInfos.add(bId to bName)
+        }
 
-        val chapters = mutableListOf<ChapterItem>()
-        if (branchId.isNotBlank()) {
-            val chRaw = client.getString(
-                "$apiBase/v2/titles/chapters/?branch_id=$branchId&ordering=-index&count=150&page=1",
-                headers
-            )
-            val chRoot = JsonParser.parseString(chRaw).asJsonObject
-            val chArr = chRoot.getAsJsonArray("results") ?: chRoot.getAsJsonArray("content")
-            if (chArr != null) {
-                for (el in chArr) {
-                    val obj = el.asJsonObject
-                    val chId = obj.str("id")
-                    if (chId.isBlank()) continue
-                    val tome = obj.str("tome")
-                    val chNum = obj.str("chapter")
-                    val chName = obj.str("name")
-                    val isPaid = obj.get("is_paid")?.let { !it.isJsonNull && it.asBoolean } == true &&
-                        obj.get("is_bought")?.let { !it.isJsonNull && it.asBoolean } != true
-                    val date = obj.str("upload_date").take(10)
-                    val pub = obj.getAsJsonArray("publishers")?.firstOrNull()?.asJsonObject?.str("name").orEmpty()
-                    chapters.add(
-                        ChapterItem(
-                            sourceId = info.id,
-                            mangaId = manga.id,
-                            id = chId,
-                            title = chName,
-                            number = chNum,
-                            volume = tome,
-                            language = MangaLanguage.RU,
-                            scanlator = pub,
-                            date = date,
-                            isPaid = isPaid,
-                            extraRef = chId
+        val chapters = coroutineScope {
+            branchInfos.map { (branchId, branchPublisher) ->
+                async {
+                    val list = mutableListOf<ChapterItem>()
+                    try {
+                        val chRaw = client.getString(
+                            "$apiBase/v2/titles/chapters/?branch_id=$branchId&ordering=-index&count=150&page=1",
+                            headers
                         )
-                    )
+                        val chRoot = JsonParser.parseString(chRaw).asJsonObject
+                        val chArr = chRoot.getAsJsonArray("results") ?: chRoot.getAsJsonArray("content")
+                        if (chArr != null) {
+                            for (el in chArr) {
+                                val obj = el.asJsonObject
+                                val chId = obj.str("id")
+                                if (chId.isBlank()) continue
+                                val tome = obj.str("tome")
+                                val chNum = obj.str("chapter")
+                                val chName = obj.str("name")
+                                val isPaid = obj.get("is_paid")?.let { !it.isJsonNull && it.asBoolean } == true &&
+                                    obj.get("is_bought")?.let { !it.isJsonNull && it.asBoolean } != true
+                                val date = obj.str("upload_date").take(10)
+                                val pub = obj.getAsJsonArray("publishers")
+                                    ?.firstOrNull()?.asJsonObject?.str("name").orEmpty()
+                                    .ifBlank { branchPublisher }
+                                list.add(
+                                    ChapterItem(
+                                        sourceId = info.id,
+                                        mangaId = manga.id,
+                                        id = chId,
+                                        title = chName,
+                                        number = chNum,
+                                        volume = tome,
+                                        language = MangaLanguage.RU,
+                                        scanlator = pub,
+                                        date = date,
+                                        isPaid = isPaid,
+                                        extraRef = chId
+                                    )
+                                )
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                    list
                 }
-            }
+            }.awaitAll().flatten()
         }
 
         return MangaDetails(

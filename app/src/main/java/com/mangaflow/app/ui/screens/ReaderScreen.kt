@@ -1,5 +1,8 @@
 package com.mangaflow.app.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,11 +44,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,10 +67,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.mangaflow.app.data.model.ChapterContent
@@ -81,6 +88,12 @@ import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
 import java.io.File
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun ReaderScreen(
     mangaKey: String,
@@ -92,6 +105,8 @@ fun ReaderScreen(
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
     val novelTheme by repository.preferences.novelTheme.collectAsState()
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
+    val activity = LocalContext.current.findActivity()
 
     var chapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
     var currentChapterId by remember { mutableStateOf(initialChapterId) }
@@ -101,9 +116,39 @@ fun ReaderScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var readerMode by remember(defaultMode) { mutableStateOf(defaultMode) }
-    var showHud by remember { mutableStateOf(true) }
+    // Start in clean immersive full-screen mode; tap toggles HUD + system bars together
+    var showHud by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
+
+    // True full-screen immersive control: hide status bar & nav bar when HUD is closed!
+    DisposableEffect(showHud, activity, view) {
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (showHud) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            } else {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {}
+    }
+
+    // Always restore system bars cleanly when leaving the reader
+    DisposableEffect(Unit) {
+        onDispose {
+            val window = activity?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     LaunchedEffect(mangaKey, currentChapterId) {
         isLoading = true
@@ -117,6 +162,9 @@ fun ReaderScreen(
             val target = chapters.firstOrNull { it.id == currentChapterId }
                 ?: throw IllegalStateException("Глава не найдена")
             currentChapter = target
+
+            // Auto-add title to "Читаю" and record last opened chapter!
+            repository.markChapterOpened(mangaKey, target)
 
             val loaded = repository.getChapterContent(target)
             content = loaded
@@ -134,10 +182,36 @@ fun ReaderScreen(
         }
     }
 
-    val currentIdxInList = chapters.indexOfFirst { it.id == currentChapterId }
-    val nextChapter: ChapterItem? = if (currentIdxInList > 0) chapters[currentIdxInList - 1] else null
+    // Filter sibling chapters to same translator if current chapter belongs to one (avoids jumping between translators!)
+    val sameTranslatorChapters = remember(chapters, currentChapter) {
+        val curScan = currentChapter?.scanlator.orEmpty()
+        if (curScan.isNotBlank()) {
+            val matching = chapters.filter { it.scanlator == curScan }
+            if (matching.size > 1) matching else chapters
+        } else {
+            chapters
+        }
+    }
+
+    val currentIdxInList = sameTranslatorChapters.indexOfFirst { it.id == currentChapterId }
+    val nextChapter: ChapterItem? = if (currentIdxInList > 0) sameTranslatorChapters[currentIdxInList - 1] else null
     val prevChapter: ChapterItem? =
-        if (currentIdxInList in 0 until chapters.lastIndex) chapters[currentIdxInList + 1] else null
+        if (currentIdxInList in 0 until sameTranslatorChapters.lastIndex) sameTranslatorChapters[currentIdxInList + 1] else null
+
+    fun switchToChapter(target: ChapterItem, markCurrentFinished: Boolean) {
+        scope.launch {
+            val cur = currentChapter
+            val total = when (val c = content) {
+                is ChapterContent.Pages -> c.pages.size
+                is ChapterContent.NovelText -> c.paragraphs.size
+                null -> 0
+            }
+            if (markCurrentFinished && cur != null && total > 0) {
+                repository.saveReadingProgress(mangaKey, cur, total - 1, total)
+            }
+            currentChapterId = target.id
+        }
+    }
 
     val isNovel = content is ChapterContent.NovelText
     val isOfflineChapter = when (val c = content) {
@@ -232,7 +306,7 @@ fun ReaderScreen(
                 val novel = content as ChapterContent.NovelText
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(top = 64.dp, bottom = 110.dp, start = 18.dp, end = 18.dp),
+                    contentPadding = PaddingValues(top = 36.dp, bottom = 72.dp, start = 18.dp, end = 18.dp),
                     verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
                     modifier = Modifier
                         .fillMaxSize()
@@ -266,7 +340,7 @@ fun ReaderScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (nextChapter != null) {
-                                Button(onClick = { currentChapterId = nextChapter.id }) {
+                                Button(onClick = { switchToChapter(nextChapter, markCurrentFinished = true) }) {
                                     Text("Следующая глава: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
@@ -299,11 +373,11 @@ fun ReaderScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(20.dp),
+                                    .padding(vertical = 28.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (nextChapter != null) {
-                                    Button(onClick = { currentChapterId = nextChapter.id }) {
+                                    Button(onClick = { switchToChapter(nextChapter, markCurrentFinished = true) }) {
                                         Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 } else {
@@ -327,7 +401,7 @@ fun ReaderScreen(
             }
         }
 
-        // Top HUD
+        // Top HUD: Surface spans from very top edge behind status bar (zero manga peeking above!)
         AnimatedVisibility(
             visible = showHud,
             enter = fadeIn(),
@@ -335,14 +409,13 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.84f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                color = Color.Black.copy(alpha = 0.88f),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .statusBarsPadding()
                         .height(48.dp)
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -359,11 +432,14 @@ fun ReaderScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (isOfflineChapter) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (isOfflineChapter) {
                                 Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(12.dp))
-                                Spacer(Modifier.width(4.dp))
                                 Text("Оффлайн", color = MintSuccess, fontSize = 11.sp)
+                            }
+                            val scan = currentChapter?.scanlator.orEmpty()
+                            if (scan.isNotBlank()) {
+                                Text(scan, color = Color.LightGray, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -375,7 +451,7 @@ fun ReaderScreen(
                         ) {
                             Icon(Icons.Rounded.TextDecrease, contentDescription = "Уменьшить шрифт", tint = Color.White, modifier = Modifier.size(19.dp))
                         }
-                        Text("${novelFontSize}", color = Color.White, fontSize = 12.sp)
+                        Text("$novelFontSize", color = Color.White, fontSize = 12.sp)
                         IconButton(
                             onClick = { repository.preferences.setNovelFontSize(novelFontSize + 1) },
                             modifier = Modifier.size(34.dp)
@@ -408,7 +484,7 @@ fun ReaderScreen(
             }
         }
 
-        // Bottom HUD
+        // Bottom HUD: Surface spans all the way to bottom edge behind gesture bar (zero manga peeking below!)
         AnimatedVisibility(
             visible = showHud && totalCount > 0,
             enter = fadeIn(),
@@ -416,14 +492,13 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.86f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
+                color = Color.Black.copy(alpha = 0.88f),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .navigationBarsPadding()
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     if (isNovel) {
@@ -452,7 +527,7 @@ fun ReaderScreen(
                     ) {
                         IconButton(
                             enabled = prevChapter != null,
-                            onClick = { prevChapter?.let { currentChapterId = it.id } },
+                            onClick = { prevChapter?.let { switchToChapter(it, markCurrentFinished = false) } },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
@@ -474,7 +549,7 @@ fun ReaderScreen(
 
                         IconButton(
                             enabled = nextChapter != null,
-                            onClick = { nextChapter?.let { currentChapterId = it.id } },
+                            onClick = { nextChapter?.let { switchToChapter(it, markCurrentFinished = true) } },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
