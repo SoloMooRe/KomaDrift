@@ -213,7 +213,7 @@ class MangaDexSource(
             MangaLanguage.EN -> "translatedLanguage[]=en"
             MangaLanguage.ALL -> "translatedLanguage[]=ru&translatedLanguage[]=en"
         }
-        val feedUrl = "$apiBase/manga/${manga.id}/feed?limit=150&$feedLangParams&order[chapter]=desc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica"
+        val feedUrl = "$apiBase/manga/${manga.id}/feed?limit=500&$feedLangParams&order[chapter]=desc&includes[]=scanlation_group&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica"
         val feedRaw = client.getString(feedUrl, headers)
         val chArr = JsonParser.parseString(feedRaw).asJsonObject.getAsJsonArray("data")
         val chapters = mutableListOf<ChapterItem>()

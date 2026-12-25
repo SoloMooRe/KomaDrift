@@ -13,6 +13,8 @@ import java.util.concurrent.TimeUnit
 object NetworkConstants {
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    const val MANGADEX_USER_AGENT =
+        "KomaDrift/1.10.3 (Android; https://github.com/SoloMooRe/KomaDrift)"
 }
 
 class NetworkModule(
@@ -62,7 +64,9 @@ class NetworkModule(
                     builder.header("Authorization", "Bearer $token")
                 }
             }
-            host.contains("mangadex.org") -> {
+            host.contains("mangadex.org") || host.contains("mangadex.network") -> {
+                // MangaDex API v5 explicitly requires a non-browser app User-Agent (browser UAs get HTTP 302 bot challenge)
+                builder.header("User-Agent", NetworkConstants.MANGADEX_USER_AGENT)
                 val token = preferences.getBearerToken("mangadex")
                 if (token.isNotBlank() && original.header("Authorization") == null) {
                     builder.header("Authorization", "Bearer $token")

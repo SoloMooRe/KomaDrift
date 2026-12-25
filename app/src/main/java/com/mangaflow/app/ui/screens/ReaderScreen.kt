@@ -46,8 +46,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
@@ -148,6 +150,7 @@ fun ReaderScreen(
     val readerTrueBlack by repository.preferences.readerTrueBlack.collectAsState()
     val readerTrueBlackImages by repository.preferences.readerTrueBlackImages.collectAsState()
     val readerTrueBlackStrength by repository.preferences.readerTrueBlackStrength.collectAsState()
+    val readerAutoNextChapter by repository.preferences.readerAutoNextChapter.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
@@ -174,6 +177,10 @@ fun ReaderScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
+    var startNextFromPageZero by remember { mutableStateOf(false) }
+    var userScrolledCurrentChapter by remember(currentChapterId) { mutableStateOf(false) }
+    var autoSwitchedFromChapterId by remember { mutableStateOf<String?>(null) }
+    var prefetchedNext by remember(mangaKey) { mutableStateOf<Pair<String, ChapterContent>?>(null) }
 
     val mangaTitle = libraryEntity?.title
         ?: repository.getCachedManga(mangaKey)?.title
@@ -239,6 +246,30 @@ fun ReaderScreen(
     LaunchedEffect(mangaKey, currentChapterId, selectedServerId) {
         val isServerSwitchReload = currentChapter?.id == currentChapterId && content != null
         val pageBeforeReload = currentPageIndex
+        val forceFirstPage = startNextFromPageZero
+        startNextFromPageZero = false
+        if (isServerSwitchReload) prefetchedNext = null
+
+        val cachedPrefetch = if (!isServerSwitchReload && prefetchedNext?.first == currentChapterId) {
+            prefetchedNext?.second
+        } else {
+            null
+        }
+
+        if (cachedPrefetch != null) {
+            prefetchedNext = null
+            errorMsg = null
+            val target = rawChapters.firstOrNull { it.id == currentChapterId }
+            if (target != null) {
+                currentChapter = target
+                scope.launch { runCatching { repository.markChapterOpened(mangaKey, target) } }
+            }
+            content = cachedPrefetch
+            currentPageIndex = 0
+            isLoading = false
+            return@LaunchedEffect
+        }
+
         isLoading = true
         errorMsg = null
         try {
@@ -260,7 +291,11 @@ fun ReaderScreen(
                 is ChapterContent.Pages -> loaded.pages.size
                 is ChapterContent.NovelText -> loaded.paragraphs.size
             }
-            val restoredPage = if (isServerSwitchReload) pageBeforeReload else repository.getSavedPage(target.uniqueKey)
+            val restoredPage = when {
+                isServerSwitchReload -> pageBeforeReload
+                forceFirstPage -> 0
+                else -> repository.getSavedPage(target.uniqueKey)
+            }
             currentPageIndex = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
         } catch (e: Exception) {
             errorMsg = e.message ?: "Ошибка загрузки главы"
@@ -292,7 +327,11 @@ fun ReaderScreen(
     val nextChapter: ChapterItem? =
         if (currentIdxInList in 0 until sortedChapters.lastIndex) sortedChapters[currentIdxInList + 1] else null
 
-    fun switchToChapter(target: ChapterItem, markCurrentFinished: Boolean) {
+    fun switchToChapter(
+        target: ChapterItem,
+        markCurrentFinished: Boolean,
+        startAtFirstPage: Boolean = false
+    ) {
         scope.launch {
             val cur = currentChapter
             val total = when (val c = content) {
@@ -303,6 +342,7 @@ fun ReaderScreen(
             if (markCurrentFinished && cur != null && total > 0) {
                 repository.saveReadingProgress(mangaKey, cur, total - 1, total)
             }
+            startNextFromPageZero = startAtFirstPage
             currentChapterId = target.id
         }
     }
@@ -359,13 +399,33 @@ fun ReaderScreen(
 
     val listState = rememberLazyListState()
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagesList.size.coerceAtLeast(1) })
     val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
+    val hasHorizontalAutoNextSentinel = !isVerticalMode && readerAutoNextChapter && nextChapter != null && pagesList.isNotEmpty()
+    val pagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { (pagesList.size + if (hasHorizontalAutoNextSentinel) 1 else 0).coerceAtLeast(1) }
+    )
 
     // Auto-close top bar, bottom bar, AND status bar immediately when user starts scrolling/swiping!
     LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress) {
-        if ((listState.isScrollInProgress || pagerState.isScrollInProgress) && showReaderUi) {
-            showReaderUi = false
+        if (listState.isScrollInProgress || pagerState.isScrollInProgress) {
+            userScrolledCurrentChapter = true
+            if (showReaderUi) {
+                showReaderUi = false
+            }
+        }
+    }
+
+    // Background prefetch of next chapter when nearing the end so auto-switch is instant
+    LaunchedEffect(currentChapterId, currentPageIndex, totalCount, nextChapter, readerAutoNextChapter, isLoading) {
+        if (readerAutoNextChapter && !isLoading && nextChapter != null && totalCount > 0) {
+            val nearEnd = currentPageIndex >= (totalCount - 3).coerceAtLeast(0)
+            if (nearEnd && prefetchedNext?.first != nextChapter.id) {
+                val preloaded = runCatching { repository.getChapterContent(nextChapter) }.getOrNull()
+                if (preloaded != null) {
+                    prefetchedNext = nextChapter.id to preloaded
+                }
+            }
         }
     }
 
@@ -390,11 +450,36 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(pagerState, content, currentChapter, readerMode) {
+    // Vertical auto-switch: when user scrolls past the last page into the end sentinel, jump straight to page 1 of next chapter
+    LaunchedEffect(listState, content, currentChapterId, nextChapter, readerAutoNextChapter, isVerticalMode, isLoading) {
+        if (isVerticalMode && readerAutoNextChapter && !isLoading && nextChapter != null && totalCount > 0) {
+            val endSentinelIndex = if (isNovel) totalCount + 1 else totalCount
+            snapshotFlow {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val lastVis = visible.lastOrNull()
+                Triple(lastVis?.index ?: -1, listState.canScrollForward, userScrolledCurrentChapter)
+            }.collect { (lastVisIdx, canScrollForward, scrolled) ->
+                if (scrolled && lastVisIdx >= endSentinelIndex && !canScrollForward && autoSwitchedFromChapterId != currentChapterId) {
+                    autoSwitchedFromChapterId = currentChapterId
+                    switchToChapter(nextChapter, markCurrentFinished = true, startAtFirstPage = true)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pagerState, content, currentChapter, readerMode, readerAutoNextChapter, nextChapter, isLoading) {
         if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
             snapshotFlow { pagerState.currentPage }.collect { idx ->
-                currentPageIndex = idx
-                repository.saveReadingProgress(mangaKey, currentChapter!!, idx, pagesList.size)
+                if (hasHorizontalAutoNextSentinel && idx >= pagesList.size) {
+                    if (!isLoading && nextChapter != null && autoSwitchedFromChapterId != currentChapterId) {
+                        autoSwitchedFromChapterId = currentChapterId
+                        switchToChapter(nextChapter, markCurrentFinished = true, startAtFirstPage = true)
+                    }
+                } else {
+                    val clamped = idx.coerceIn(0, pagesList.lastIndex)
+                    currentPageIndex = clamped
+                    repository.saveReadingProgress(mangaKey, currentChapter!!, clamped, pagesList.size)
+                }
             }
         }
     }
@@ -469,8 +554,9 @@ fun ReaderScreen(
                     item {
                         ChapterEndFooter(
                             nextChapter = nextChapter,
+                            autoNextEnabled = readerAutoNextChapter,
                             subtleColor = barSubtleColor,
-                            onNext = { switchToChapter(it, markCurrentFinished = true) }
+                            onNext = { switchToChapter(it, markCurrentFinished = true, startAtFirstPage = true) }
                         )
                     }
                 }
@@ -500,8 +586,9 @@ fun ReaderScreen(
                         item {
                             ChapterEndFooter(
                                 nextChapter = nextChapter,
+                                autoNextEnabled = readerAutoNextChapter,
                                 subtleColor = barSubtleColor,
-                                onNext = { switchToChapter(it, markCurrentFinished = true) }
+                                onNext = { switchToChapter(it, markCurrentFinished = true, startAtFirstPage = true) }
                             )
                         }
                     }
@@ -511,12 +598,29 @@ fun ReaderScreen(
                         reverseLayout = (readerMode == ReaderMode.RTL),
                         modifier = Modifier.fillMaxSize()
                     ) { pageIdx ->
-                        ZoomablePage(
-                            page = pages[pageIdx],
-                            isTrueBlack = isTrueBlack,
-                            colorFilter = imageColorFilter,
-                            onSingleTap = { showReaderUi = !showReaderUi }
-                        )
+                        if (pageIdx < pages.size) {
+                            ZoomablePage(
+                                page = pages[pageIdx],
+                                isTrueBlack = isTrueBlack,
+                                colorFilter = imageColorFilter,
+                                onSingleTap = { showReaderUi = !showReaderUi }
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = "Переход: ${nextChapter?.displayTitle ?: "Следующая глава"}",
+                                        color = barSubtleColor,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -776,6 +880,7 @@ fun ReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .padding(bottom = safeInsets.bottom + 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -926,7 +1031,31 @@ fun ReaderScreen(
                     }
                 }
 
-                // 3. Brightness (reader-only, default 100%, slim slider without switch)
+                // 3. Auto-switch to next chapter
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "Автопереключение глав",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Сразу открывать 1-ю страницу следующей главы после последней",
+                            fontSize = 11.5.sp,
+                            color = barSubtleColor
+                        )
+                    }
+                    Switch(
+                        checked = readerAutoNextChapter,
+                        onCheckedChange = { repository.preferences.setReaderAutoNextChapter(it) }
+                    )
+                }
+
+                // 4. Brightness (reader-only, default 100%, slim slider without switch)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val brightnessPct = (readerBrightness * 100).toInt().coerceIn(5, 100)
                     Row(
@@ -1005,7 +1134,7 @@ fun ReaderScreen(
                         enabled = nextChapter != null,
                         onClick = {
                             showSettingsSheet = false
-                            nextChapter?.let { switchToChapter(it, markCurrentFinished = true) }
+                            nextChapter?.let { switchToChapter(it, markCurrentFinished = true, startAtFirstPage = true) }
                         },
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1429,6 +1558,7 @@ private fun SlimReaderSlider(
 @Composable
 private fun ChapterEndFooter(
     nextChapter: ChapterItem?,
+    autoNextEnabled: Boolean = false,
     subtleColor: Color,
     onNext: (ChapterItem) -> Unit
 ) {
@@ -1439,8 +1569,27 @@ private fun ChapterEndFooter(
         contentAlignment = Alignment.Center
     ) {
         if (nextChapter != null) {
-            Button(onClick = { onNext(nextChapter) }) {
-                Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (autoNextEnabled) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clickable { onNext(nextChapter) }
+                        .padding(vertical = 12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Переход: ${nextChapter.displayTitle}",
+                        color = subtleColor,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Button(onClick = { onNext(nextChapter) }) {
+                    Text("Следующая: ${nextChapter.displayTitle}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         } else {
             Text("Конец доступных глав", color = subtleColor, fontSize = 13.sp)

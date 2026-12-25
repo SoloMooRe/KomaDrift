@@ -77,6 +77,9 @@ class AppPreferences(context: Context) {
     )
     val readerTrueBlackStrength: StateFlow<Float> = _readerTrueBlackStrength.asStateFlow()
 
+    private val _readerAutoNextChapter = MutableStateFlow(prefs.getBoolean(KEY_READER_AUTO_NEXT_CHAPTER, false))
+    val readerAutoNextChapter: StateFlow<Boolean> = _readerAutoNextChapter.asStateFlow()
+
     // 0.05f..1.0f = custom brightness only inside Reader (defaults to 100% = 1.0f)
     private val _readerBrightness = MutableStateFlow(loadReaderBrightness())
     val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
@@ -246,6 +249,11 @@ class AppPreferences(context: Context) {
         _readerTrueBlackStrength.value = clamped
     }
 
+    fun setReaderAutoNextChapter(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_READER_AUTO_NEXT_CHAPTER, enabled).apply()
+        _readerAutoNextChapter.value = enabled
+    }
+
     fun setReaderBrightness(brightness: Float) {
         val value = brightness.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
@@ -343,6 +351,7 @@ class AppPreferences(context: Context) {
         private const val KEY_READER_TRUE_BLACK = "reader_true_black"
         private const val KEY_READER_TRUE_BLACK_IMAGES = "reader_true_black_images"
         private const val KEY_READER_TRUE_BLACK_STRENGTH = "reader_true_black_strength"
+        private const val KEY_READER_AUTO_NEXT_CHAPTER = "reader_auto_next_chapter"
         private const val KEY_READER_BRIGHTNESS = "reader_brightness"
         private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
         private const val KEY_NOVEL_THEME = "novel_theme"
