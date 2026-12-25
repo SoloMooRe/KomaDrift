@@ -7,30 +7,60 @@
 # Files for the ART/Dalvik VM
 *.class
 
-# Generated files
+# Generated & build output directories
 bin/
 gen/
 out/
 release/
-
-# Gradle files
-.gradle/
+debug/
 build/
-app/build/
+**/build/
 
-# Local configuration file (sdk path, etc)
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration & environment files
 local.properties
+.env
+.env.*
 
-# Keystore / signing secrets (keep private, upload via GitHub Secrets!)
+# Keystore / signing secrets (keep private, store in GitHub Secrets)
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+secrets.properties
+signing-key-backup/
 
-# IDE / OS files
-.idea/
-*.iml
-.DS_Store
-Thumbs.db
-*.log
+# Android Studio / Native / Profiling / Reports
 captures/
+.navigation/
 .cxx/
 .externalNativeBuild/
+*.hprof
+*.exec
+*.ec
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp
+*.bak
+*.swp
+*~
