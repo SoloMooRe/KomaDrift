@@ -65,6 +65,9 @@ class AppPreferences(context: Context) {
     private val _readerDarkTheme = MutableStateFlow(prefs.getBoolean(KEY_READER_DARK_THEME, true))
     val readerDarkTheme: StateFlow<Boolean> = _readerDarkTheme.asStateFlow()
 
+    private val _readerTrueBlack = MutableStateFlow(prefs.getBoolean(KEY_READER_TRUE_BLACK, false))
+    val readerTrueBlack: StateFlow<Boolean> = _readerTrueBlack.asStateFlow()
+
     // 0.05f..1.0f = custom brightness only inside Reader (defaults to 100% = 1.0f)
     private val _readerBrightness = MutableStateFlow(loadReaderBrightness())
     val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
@@ -215,6 +218,14 @@ class AppPreferences(context: Context) {
         _readerDarkTheme.value = dark
     }
 
+    fun setReaderTrueBlack(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_READER_TRUE_BLACK, enabled).apply()
+        _readerTrueBlack.value = enabled
+        if (enabled && !_readerDarkTheme.value) {
+            setReaderDarkTheme(true)
+        }
+    }
+
     fun setReaderBrightness(brightness: Float) {
         val value = brightness.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
@@ -309,6 +320,7 @@ class AppPreferences(context: Context) {
         private const val KEY_RANOBE_LANGUAGE = "ranobe_language"
         private const val KEY_READER_MODE = "reader_mode"
         private const val KEY_READER_DARK_THEME = "reader_dark_theme"
+        private const val KEY_READER_TRUE_BLACK = "reader_true_black"
         private const val KEY_READER_BRIGHTNESS = "reader_brightness"
         private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
         private const val KEY_NOVEL_THEME = "novel_theme"

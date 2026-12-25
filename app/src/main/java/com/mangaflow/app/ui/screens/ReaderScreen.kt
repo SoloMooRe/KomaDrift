@@ -3,6 +3,7 @@ package com.mangaflow.app.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Color as AndroidColor
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -141,6 +142,7 @@ fun ReaderScreen(
     // All reader settings come straight from AppPreferences — persisted across chapters & titles!
     val readerMode by repository.preferences.readerMode.collectAsState()
     val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
+    val readerTrueBlack by repository.preferences.readerTrueBlack.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
@@ -179,13 +181,16 @@ fun ReaderScreen(
     val currentSourceId = currentChapter?.sourceId.orEmpty()
     val selectedServerId = imageServersMap[currentSourceId]
 
-    // Apply reader-only brightness (default 100%, restored to system on exit), status bar theme, AND true full-screen system bar hide/show!
-    DisposableEffect(readerBrightness, readerDarkTheme, showReaderUi, activity, view) {
+    // Apply reader-only brightness (default 100%, restored to system on exit), OLED True Black window bg, status bar theme, AND true full-screen system bar hide/show!
+    DisposableEffect(readerBrightness, readerDarkTheme, readerTrueBlack, showReaderUi, activity, view) {
         val window = activity?.window
         if (window != null) {
             val lp = window.attributes
             lp.screenBrightness = readerBrightness.coerceIn(0.05f, 1.0f)
             window.attributes = lp
+            if (readerDarkTheme && readerTrueBlack) {
+                window.decorView.setBackgroundColor(AndroidColor.BLACK)
+            }
 
             val controller = WindowCompat.getInsetsController(window, view)
             controller.systemBarsBehavior =
@@ -208,6 +213,7 @@ fun ReaderScreen(
                 val lp = window.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = lp
+                window.decorView.setBackgroundColor(AndroidColor.TRANSPARENT)
 
                 val controller = WindowCompat.getInsetsController(window, view)
                 controller.show(WindowInsetsCompat.Type.systemBars())
@@ -308,19 +314,36 @@ fun ReaderScreen(
         null -> 0
     }
 
+    val isTrueBlack = readerDarkTheme && readerTrueBlack && (!isNovel || novelTheme != NovelTheme.SEPIA)
     val readerBgColor = when {
         isNovel && novelTheme == NovelTheme.SEPIA -> Color(0xFFF3E8D2)
+        isTrueBlack -> Color.Black
         readerDarkTheme -> Color(0xFF0E1015)
         else -> Color(0xFFF7F8FC)
     }
-    val barBgColor = if (readerDarkTheme) Color(0xF0141720) else Color(0xF2FFFFFF)
-    val barContentColor = if (readerDarkTheme) Color(0xFFF2F4FA) else Color(0xFF141720)
-    val barSubtleColor = if (readerDarkTheme) Color(0xFFA2AABF) else Color(0xFF5A6275)
+    val barBgColor = when {
+        isTrueBlack -> Color.Black
+        readerDarkTheme -> Color(0xF0141720)
+        else -> Color(0xF2FFFFFF)
+    }
+    val barContentColor = when {
+        isTrueBlack -> Color(0xFFEDEDED)
+        readerDarkTheme -> Color(0xFFF2F4FA)
+        else -> Color(0xFF141720)
+    }
+    val barSubtleColor = when {
+        isTrueBlack -> Color(0xFF9E9E9E)
+        readerDarkTheme -> Color(0xFFA2AABF)
+        else -> Color(0xFF5A6275)
+    }
     val novelTextColor = when {
         novelTheme == NovelTheme.SEPIA -> Color(0xFF3A2D1D)
+        isTrueBlack -> Color(0xFFDADCE2)
         readerDarkTheme -> Color(0xFFE6E8EE)
         else -> Color(0xFF181B22)
     }
+    val sheetBgColor = if (isTrueBlack) Color.Black else MaterialTheme.colorScheme.surface
+    val sheetContentColor = if (isTrueBlack) Color(0xFFEDEDED) else MaterialTheme.colorScheme.onSurface
 
     val listState = rememberLazyListState()
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
@@ -457,6 +480,7 @@ fun ReaderScreen(
                             ReaderPageImage(
                                 page = page,
                                 fillHeight = false,
+                                isTrueBlack = isTrueBlack,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -476,6 +500,7 @@ fun ReaderScreen(
                     ) { pageIdx ->
                         ZoomablePage(
                             page = pages[pageIdx],
+                            isTrueBlack = isTrueBlack,
                             onSingleTap = { showReaderUi = !showReaderUi }
                         )
                     }
@@ -564,7 +589,8 @@ fun ReaderScreen(
             ) {
                 // Compact page counter pill floating right above bottom bar
                 Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
+                    color = if (isTrueBlack) Color.Black else Color.Black.copy(alpha = 0.65f),
+                    border = if (isTrueBlack) BorderStroke(0.5.dp, Color(0xFF282828)) else null,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.padding(bottom = 8.dp)
                 ) {
@@ -652,7 +678,8 @@ fun ReaderScreen(
     if (showChaptersSheet) {
         ModalBottomSheet(
             onDismissRequest = { showChaptersSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = sheetBgColor,
+            contentColor = sheetContentColor
         ) {
             Column(
                 modifier = Modifier
@@ -702,7 +729,7 @@ fun ReaderScreen(
                                     text = ch.displayTitle,
                                     fontSize = 13.5.sp,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else sheetContentColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -729,7 +756,8 @@ fun ReaderScreen(
     if (showSettingsSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = sheetBgColor,
+            contentColor = sheetContentColor
         ) {
             Column(
                 modifier = Modifier
@@ -744,6 +772,7 @@ fun ReaderScreen(
                 if (!isNovel) {
                     AnimatedReadingModeSelector(
                         selectedMode = readerMode,
+                        isTrueBlack = isTrueBlack,
                         onSelectMode = { repository.preferences.setReaderMode(it) }
                     )
                 } else {
@@ -765,15 +794,41 @@ fun ReaderScreen(
                     }
                 }
 
-                // 2. Reader Theme (Light / Dark, plus Sepia for Ranobe)
+                // 2. Reader Theme (True Black OLED/AMOLED / Dark / Light, plus Sepia for Ranobe)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        if (isTrueBlack) {
+                            Text(
+                                text = "OLED / AMOLED (#000000)",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         CompactChip(
-                            label = "Тёмная",
-                            selected = readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                            label = "True Black (OLED)",
+                            selected = isTrueBlack,
                             onClick = {
                                 repository.preferences.setReaderDarkTheme(true)
+                                repository.preferences.setReaderTrueBlack(true)
+                                if (isNovel) repository.preferences.setNovelTheme(NovelTheme.AMOLED)
+                            }
+                        )
+                        CompactChip(
+                            label = "Тёмная",
+                            selected = readerDarkTheme && !readerTrueBlack && (!isNovel || novelTheme != NovelTheme.SEPIA),
+                            onClick = {
+                                repository.preferences.setReaderDarkTheme(true)
+                                repository.preferences.setReaderTrueBlack(false)
                                 if (isNovel) repository.preferences.setNovelTheme(NovelTheme.DARK)
                             }
                         )
@@ -782,6 +837,7 @@ fun ReaderScreen(
                             selected = !readerDarkTheme && (!isNovel || novelTheme != NovelTheme.SEPIA),
                             onClick = {
                                 repository.preferences.setReaderDarkTheme(false)
+                                repository.preferences.setReaderTrueBlack(false)
                                 if (isNovel) repository.preferences.setNovelTheme(NovelTheme.LIGHT)
                             }
                         )
@@ -791,6 +847,7 @@ fun ReaderScreen(
                                 selected = novelTheme == NovelTheme.SEPIA,
                                 onClick = {
                                     repository.preferences.setReaderDarkTheme(false)
+                                    repository.preferences.setReaderTrueBlack(false)
                                     repository.preferences.setNovelTheme(NovelTheme.SEPIA)
                                 }
                             )
@@ -896,6 +953,7 @@ fun ReaderScreen(
 @Composable
 private fun AnimatedReadingModeSelector(
     selectedMode: ReaderMode,
+    isTrueBlack: Boolean = false,
     onSelectMode: (ReaderMode) -> Unit
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "reading_mode_anim")
@@ -915,12 +973,12 @@ private fun AnimatedReadingModeSelector(
         ReaderMode.WEBTOON, ReaderMode.BOTTOM_TO_TOP -> "Вертикальный"
     }
 
-    val containerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-    val selectedTileBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
+    val containerBg = if (isTrueBlack) Color(0xFF0E0E0E) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    val selectedTileBg = if (isTrueBlack) Color(0xFF1E1E1E) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f)
     val primaryColor = MaterialTheme.colorScheme.primary
-    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
-    val subtleColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val handOutlineColor = MaterialTheme.colorScheme.surface
+    val onSurfaceColor = if (isTrueBlack) Color(0xFFEDEDED) else MaterialTheme.colorScheme.onSurface
+    val subtleColor = if (isTrueBlack) Color(0xFF9E9E9E) else MaterialTheme.colorScheme.onSurfaceVariant
+    val handOutlineColor = if (isTrueBlack) Color.Black else MaterialTheme.colorScheme.surface
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1322,6 +1380,7 @@ private fun ChapterEndFooter(
 @Composable
 private fun ZoomablePage(
     page: PageItem,
+    isTrueBlack: Boolean,
     onSingleTap: () -> Unit
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -1361,6 +1420,7 @@ private fun ZoomablePage(
         ReaderPageImage(
             page = page,
             fillHeight = true,
+            isTrueBlack = isTrueBlack,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -1370,6 +1430,7 @@ private fun ZoomablePage(
 private fun ReaderPageImage(
     page: PageItem,
     fillHeight: Boolean,
+    isTrueBlack: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1404,7 +1465,10 @@ private fun ReaderPageImage(
                     .fillMaxWidth()
                     .height(200.dp)
                     .padding(16.dp)
-                    .background(Color(0xFF1A1D26), RoundedCornerShape(10.dp)),
+                    .background(
+                        if (isTrueBlack) Color.Black else Color(0xFF1A1D26),
+                        RoundedCornerShape(10.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

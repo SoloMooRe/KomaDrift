@@ -128,6 +128,7 @@ enum class ReaderMode(val key: String, val labelRu: String) {
 }
 
 enum class NovelTheme(val key: String, val labelRu: String) {
+    AMOLED("amoled", "True Black (OLED)"),
     DARK("dark", "Тёмная"),
     SEPIA("sepia", "Сепия"),
     LIGHT("light", "Светлая");
