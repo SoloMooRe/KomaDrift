@@ -68,6 +68,15 @@ class AppPreferences(context: Context) {
     private val _readerTrueBlack = MutableStateFlow(prefs.getBoolean(KEY_READER_TRUE_BLACK, false))
     val readerTrueBlack: StateFlow<Boolean> = _readerTrueBlack.asStateFlow()
 
+    private val _readerTrueBlackImages = MutableStateFlow(prefs.getBoolean(KEY_READER_TRUE_BLACK_IMAGES, true))
+    val readerTrueBlackImages: StateFlow<Boolean> = _readerTrueBlackImages.asStateFlow()
+
+    // 0.04f..0.25f black-point threshold for OLED image crushing (default 10%)
+    private val _readerTrueBlackStrength = MutableStateFlow(
+        prefs.getFloat(KEY_READER_TRUE_BLACK_STRENGTH, 0.10f).coerceIn(0.04f, 0.25f)
+    )
+    val readerTrueBlackStrength: StateFlow<Float> = _readerTrueBlackStrength.asStateFlow()
+
     // 0.05f..1.0f = custom brightness only inside Reader (defaults to 100% = 1.0f)
     private val _readerBrightness = MutableStateFlow(loadReaderBrightness())
     val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
@@ -226,6 +235,17 @@ class AppPreferences(context: Context) {
         }
     }
 
+    fun setReaderTrueBlackImages(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_READER_TRUE_BLACK_IMAGES, enabled).apply()
+        _readerTrueBlackImages.value = enabled
+    }
+
+    fun setReaderTrueBlackStrength(strength: Float) {
+        val clamped = strength.coerceIn(0.04f, 0.25f)
+        prefs.edit().putFloat(KEY_READER_TRUE_BLACK_STRENGTH, clamped).apply()
+        _readerTrueBlackStrength.value = clamped
+    }
+
     fun setReaderBrightness(brightness: Float) {
         val value = brightness.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
@@ -321,6 +341,8 @@ class AppPreferences(context: Context) {
         private const val KEY_READER_MODE = "reader_mode"
         private const val KEY_READER_DARK_THEME = "reader_dark_theme"
         private const val KEY_READER_TRUE_BLACK = "reader_true_black"
+        private const val KEY_READER_TRUE_BLACK_IMAGES = "reader_true_black_images"
+        private const val KEY_READER_TRUE_BLACK_STRENGTH = "reader_true_black_strength"
         private const val KEY_READER_BRIGHTNESS = "reader_brightness"
         private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
         private const val KEY_NOVEL_THEME = "novel_theme"

@@ -67,6 +67,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +88,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -143,6 +146,8 @@ fun ReaderScreen(
     val readerMode by repository.preferences.readerMode.collectAsState()
     val readerDarkTheme by repository.preferences.readerDarkTheme.collectAsState()
     val readerTrueBlack by repository.preferences.readerTrueBlack.collectAsState()
+    val readerTrueBlackImages by repository.preferences.readerTrueBlackImages.collectAsState()
+    val readerTrueBlackStrength by repository.preferences.readerTrueBlackStrength.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
@@ -344,6 +349,13 @@ fun ReaderScreen(
     }
     val sheetBgColor = if (isTrueBlack) Color.Black else MaterialTheme.colorScheme.surface
     val sheetContentColor = if (isTrueBlack) Color(0xFFEDEDED) else MaterialTheme.colorScheme.onSurface
+    val imageColorFilter = remember(isTrueBlack, readerTrueBlackImages, readerTrueBlackStrength) {
+        if (isTrueBlack && readerTrueBlackImages) {
+            buildTrueBlackColorFilter(readerTrueBlackStrength)
+        } else {
+            null
+        }
+    }
 
     val listState = rememberLazyListState()
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
@@ -481,6 +493,7 @@ fun ReaderScreen(
                                 page = page,
                                 fillHeight = false,
                                 isTrueBlack = isTrueBlack,
+                                colorFilter = imageColorFilter,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -501,6 +514,7 @@ fun ReaderScreen(
                         ZoomablePage(
                             page = pages[pageIdx],
                             isTrueBlack = isTrueBlack,
+                            colorFilter = imageColorFilter,
                             onSingleTap = { showReaderUi = !showReaderUi }
                         )
                     }
@@ -850,6 +864,63 @@ fun ReaderScreen(
                                     repository.preferences.setReaderTrueBlack(false)
                                     repository.preferences.setNovelTheme(NovelTheme.SEPIA)
                                 }
+                            )
+                        }
+                    }
+
+                    if (isTrueBlack && !isNovel) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "True Black для изображений",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Тёмный фон сканов → чистый #000000 (OLED)",
+                                    fontSize = 11.sp,
+                                    color = barSubtleColor
+                                )
+                            }
+                            Switch(
+                                checked = readerTrueBlackImages,
+                                onCheckedChange = { repository.preferences.setReaderTrueBlackImages(it) }
+                            )
+                        }
+                        if (readerTrueBlackImages) {
+                            val strengthPct = (readerTrueBlackStrength * 100f).roundToInt().coerceIn(4, 25)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Глубина чёрного",
+                                    fontSize = 12.sp,
+                                    color = barSubtleColor
+                                )
+                                Text(
+                                    text = "$strengthPct%",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            SlimReaderSlider(
+                                value = strengthPct,
+                                minVal = 4,
+                                maxIndex = 25,
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                inactiveColor = barSubtleColor.copy(alpha = 0.35f),
+                                onValueChange = { pct ->
+                                    repository.preferences.setReaderTrueBlackStrength(pct / 100f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
@@ -1377,10 +1448,26 @@ private fun ChapterEndFooter(
     }
 }
 
+private fun buildTrueBlackColorFilter(thresholdFraction: Float): ColorFilter {
+    val t = thresholdFraction.coerceIn(0.04f, 0.25f) * 255f
+    val scale = 255f / (255f - t)
+    val offset = -t * scale
+    val matrix = ColorMatrix(
+        floatArrayOf(
+            scale, 0f, 0f, 0f, offset,
+            0f, scale, 0f, 0f, offset,
+            0f, 0f, scale, 0f, offset,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
+    return ColorFilter.colorMatrix(matrix)
+}
+
 @Composable
 private fun ZoomablePage(
     page: PageItem,
     isTrueBlack: Boolean,
+    colorFilter: ColorFilter?,
     onSingleTap: () -> Unit
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -1421,6 +1508,7 @@ private fun ZoomablePage(
             page = page,
             fillHeight = true,
             isTrueBlack = isTrueBlack,
+            colorFilter = colorFilter,
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -1431,6 +1519,7 @@ private fun ReaderPageImage(
     page: PageItem,
     fillHeight: Boolean,
     isTrueBlack: Boolean = false,
+    colorFilter: ColorFilter? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1448,6 +1537,7 @@ private fun ReaderPageImage(
         model = request,
         contentDescription = "Страница ${page.index + 1}",
         contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
+        colorFilter = colorFilter,
         modifier = modifier,
         loading = {
             Box(
