@@ -80,6 +80,15 @@ class AppPreferences(context: Context) {
     private val _readerAutoNextChapter = MutableStateFlow(prefs.getBoolean(KEY_READER_AUTO_NEXT_CHAPTER, false))
     val readerAutoNextChapter: StateFlow<Boolean> = _readerAutoNextChapter.asStateFlow()
 
+    private val _autoDownloadOnRead = MutableStateFlow(prefs.getBoolean(KEY_AUTO_DOWNLOAD_ON_READ, false))
+    val autoDownloadOnRead: StateFlow<Boolean> = _autoDownloadOnRead.asStateFlow()
+
+    private val _autoDownloadOnWifi = MutableStateFlow(prefs.getBoolean(KEY_AUTO_DOWNLOAD_WIFI, true))
+    val autoDownloadOnWifi: StateFlow<Boolean> = _autoDownloadOnWifi.asStateFlow()
+
+    private val _autoDownloadOnMobile = MutableStateFlow(prefs.getBoolean(KEY_AUTO_DOWNLOAD_MOBILE, false))
+    val autoDownloadOnMobile: StateFlow<Boolean> = _autoDownloadOnMobile.asStateFlow()
+
     // 0.05f..1.0f = custom brightness only inside Reader (defaults to 100% = 1.0f)
     private val _readerBrightness = MutableStateFlow(loadReaderBrightness())
     val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
@@ -254,6 +263,27 @@ class AppPreferences(context: Context) {
         _readerAutoNextChapter.value = enabled
     }
 
+    fun setAutoDownloadOnRead(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_ON_READ, enabled).apply()
+        _autoDownloadOnRead.value = enabled
+    }
+
+    fun setAutoDownloadOnWifi(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_WIFI, enabled).apply()
+        _autoDownloadOnWifi.value = enabled
+    }
+
+    fun setAutoDownloadOnMobile(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_DOWNLOAD_MOBILE, enabled).apply()
+        _autoDownloadOnMobile.value = enabled
+    }
+
+    fun getLastCacheAutoCleanupMs(): Long = prefs.getLong(KEY_LAST_CACHE_CLEANUP_MS, 0L)
+
+    fun setLastCacheAutoCleanupMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_CACHE_CLEANUP_MS, timestampMs).apply()
+    }
+
     fun setReaderBrightness(brightness: Float) {
         val value = brightness.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat(KEY_READER_BRIGHTNESS, value).apply()
@@ -352,6 +382,10 @@ class AppPreferences(context: Context) {
         private const val KEY_READER_TRUE_BLACK_IMAGES = "reader_true_black_images"
         private const val KEY_READER_TRUE_BLACK_STRENGTH = "reader_true_black_strength"
         private const val KEY_READER_AUTO_NEXT_CHAPTER = "reader_auto_next_chapter"
+        private const val KEY_AUTO_DOWNLOAD_ON_READ = "auto_download_on_read"
+        private const val KEY_AUTO_DOWNLOAD_WIFI = "auto_download_wifi"
+        private const val KEY_AUTO_DOWNLOAD_MOBILE = "auto_download_mobile"
+        private const val KEY_LAST_CACHE_CLEANUP_MS = "last_cache_auto_cleanup_ms"
         private const val KEY_READER_BRIGHTNESS = "reader_brightness"
         private const val KEY_NOVEL_FONT_SIZE = "novel_font_size"
         private const val KEY_NOVEL_THEME = "novel_theme"

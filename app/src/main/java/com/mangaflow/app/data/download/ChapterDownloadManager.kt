@@ -43,7 +43,8 @@ class ChapterDownloadManager(
     private val sourceRegistry: SourceRegistry,
     private val downloadDao: DownloadDao,
     private val libraryDao: LibraryDao,
-    private val preferences: AppPreferences? = null
+    private val preferences: AppPreferences? = null,
+    private val frameCacheManager: ReaderFrameCacheManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val concurrency = Semaphore(2)
@@ -203,6 +204,16 @@ class ChapterDownloadManager(
                         status = DownloadStatus.DOWNLOADING
                     )
                 )
+
+                // Reuse frame-cached file on disk if already preloaded by ReaderFrameCacheManager
+                val cachedFrame = frameCacheManager?.getCachedPageFile(key, page.index)
+                if (cachedFrame != null && cachedFrame.exists() && cachedFrame.length() > 0L) {
+                    val ext = cachedFrame.extension.ifBlank { "jpg" }
+                    val outFile = File(dir, "%04d.%s".format(idx, ext))
+                    cachedFrame.copyTo(outFile, overwrite = true)
+                    totalBytes += outFile.length()
+                    continue
+                }
 
                 val reqBuilder = Request.Builder().url(page.imageUrl)
                 if (!page.referer.isNullOrBlank()) {

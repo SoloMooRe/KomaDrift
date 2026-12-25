@@ -456,6 +456,7 @@ fun CatalogScreen(
                             langBadge = item.language.badge,
                             rating = item.rating,
                             categoryBadge = syncedLib?.category?.labelRu,
+                            newChaptersCount = syncedLib?.newChaptersCount ?: 0,
                             onClick = {
                                 repository.cacheManga(item)
                                 // Refresh 10-minute TTL right when user opens a title from search/catalog

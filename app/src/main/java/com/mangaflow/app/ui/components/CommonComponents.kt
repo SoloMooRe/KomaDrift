@@ -284,6 +284,7 @@ fun MangaGridCard(
     rating: String = "",
     categoryBadge: String? = null,
     downloadedCount: Int = 0,
+    newChaptersCount: Int = 0,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     selectionMode: Boolean = false,
@@ -372,6 +373,8 @@ fun MangaGridCard(
                                 ) {}
                             }
                         }
+                    } else if (newChaptersCount > 0) {
+                        NewChaptersRedBadge(count = newChaptersCount)
                     } else {
                         SmallBadge(
                             text = langBadge,
@@ -462,6 +465,37 @@ fun MangaGridCard(
                 modifier = Modifier
                     .padding(horizontal = 6.dp, vertical = 5.dp)
                     .height(30.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun NewChaptersRedBadge(
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    if (count <= 0) return
+    val label = if (count > 99) "99+" else "$count"
+    Surface(
+        color = Color(0xFFE53935),
+        contentColor = Color.White,
+        shape = CircleShape,
+        border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.9f)),
+        shadowElevation = 2.dp,
+        modifier = modifier.height(21.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .padding(horizontal = if (label.length == 1) 6.dp else 5.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
             )
         }
     }

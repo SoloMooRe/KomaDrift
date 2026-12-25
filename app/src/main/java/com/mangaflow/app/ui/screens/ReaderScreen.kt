@@ -115,6 +115,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.mangaflow.app.data.download.ReaderFrameCacheManager
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ImageServerOption
@@ -151,6 +152,7 @@ fun ReaderScreen(
     val readerTrueBlackImages by repository.preferences.readerTrueBlackImages.collectAsState()
     val readerTrueBlackStrength by repository.preferences.readerTrueBlackStrength.collectAsState()
     val readerAutoNextChapter by repository.preferences.readerAutoNextChapter.collectAsState()
+    val autoDownloadOnRead by repository.preferences.autoDownloadOnRead.collectAsState()
     val readerBrightness by repository.preferences.readerBrightness.collectAsState()
     val imageServersMap by repository.preferences.imageServers.collectAsState()
     val novelFontSize by repository.preferences.novelFontSize.collectAsState()
@@ -160,8 +162,9 @@ fun ReaderScreen(
     val progressList by repository.observeProgressForManga(mangaKey).collectAsState(initial = emptyList())
 
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val view = LocalView.current
-    val activity = LocalContext.current.findActivity()
+    val activity = context.findActivity()
     val safeInsets = LocalSystemBarSafeInsets.current
 
     var rawChapters by remember { mutableStateOf(repository.getCachedChapters(mangaKey)) }
@@ -180,6 +183,7 @@ fun ReaderScreen(
     var startNextFromPageZero by remember { mutableStateOf(false) }
     var userScrolledCurrentChapter by remember(currentChapterId) { mutableStateOf(false) }
     var autoSwitchedFromChapterId by remember { mutableStateOf<String?>(null) }
+    var finishedLatestRecordedChapterId by remember { mutableStateOf<String?>(null) }
     var prefetchedNext by remember(mangaKey) { mutableStateOf<Pair<String, ChapterContent>?>(null) }
 
     val mangaTitle = libraryEntity?.title
@@ -250,8 +254,13 @@ fun ReaderScreen(
         startNextFromPageZero = false
         if (isServerSwitchReload) prefetchedNext = null
 
-        val cachedPrefetch = if (!isServerSwitchReload && prefetchedNext?.first == currentChapterId) {
-            prefetchedNext?.second
+        val targetFromCache = rawChapters.firstOrNull { it.id == currentChapterId }
+        val cachedPrefetch = if (!isServerSwitchReload) {
+            when {
+                prefetchedNext?.first == currentChapterId -> prefetchedNext?.second
+                targetFromCache != null -> repository.frameCacheManager?.getPreloadedContent(targetFromCache.uniqueKey)
+                else -> null
+            }
         } else {
             null
         }
@@ -416,16 +425,61 @@ fun ReaderScreen(
         }
     }
 
+    // Strict ordered frame cache preloading: 100% of current chapter FIRST, then next chapter (500MB cap)
+    LaunchedEffect(currentChapter?.uniqueKey, content, nextChapter?.uniqueKey) {
+        val curCh = currentChapter ?: return@LaunchedEffect
+        val curContent = content
+        if (curContent is ChapterContent.Pages && curContent.pages.isNotEmpty()) {
+            repository.frameCacheManager?.preloadCurrentThenNext(
+                currentChapter = curCh,
+                currentPages = curContent.pages,
+                nextChapter = nextChapter,
+                loadChapterContent = { ch -> repository.getChapterContent(ch) }
+            )
+        } else {
+            repository.frameCacheManager?.setProtectedChapters(curCh.uniqueKey, nextChapter?.uniqueKey)
+        }
+    }
+
+    // Auto-download chapter to Downloads tab when reading (respects Wi-Fi / Mobile network settings)
+    LaunchedEffect(currentChapter?.uniqueKey, autoDownloadOnRead, isOfflineChapter) {
+        val curCh = currentChapter ?: return@LaunchedEffect
+        if (!autoDownloadOnRead || isOfflineChapter) return@LaunchedEffect
+        if (repository.isChapterDownloaded(curCh.uniqueKey)) return@LaunchedEffect
+        if (!repository.isAutoDownloadNetworkAllowed(context)) return@LaunchedEffect
+        val manga = repository.getCachedManga(mangaKey) ?: libraryEntity?.toMangaItem() ?: return@LaunchedEffect
+        repository.downloadManager.enqueueDownload(manga, curCh)
+    }
+
     // Background prefetch of next chapter when nearing the end so auto-switch is instant
     LaunchedEffect(currentChapterId, currentPageIndex, totalCount, nextChapter, readerAutoNextChapter, isLoading) {
         if (readerAutoNextChapter && !isLoading && nextChapter != null && totalCount > 0) {
             val nearEnd = currentPageIndex >= (totalCount - 3).coerceAtLeast(0)
             if (nearEnd && prefetchedNext?.first != nextChapter.id) {
-                val preloaded = runCatching { repository.getChapterContent(nextChapter) }.getOrNull()
+                val preloaded = repository.frameCacheManager?.getPreloadedContent(nextChapter.uniqueKey)
+                    ?: runCatching { repository.getChapterContent(nextChapter) }.getOrNull()
                 if (preloaded != null) {
                     prefetchedNext = nextChapter.id to preloaded
                 }
             }
+        }
+    }
+
+    // Ongoing-title new-chapter tracking:
+    // - Update/clear new-chapter badge as user reads newly released chapters
+    // - When user finishes the very last available chapter of an ongoing title, mark it for startup update checks
+    LaunchedEffect(currentChapterId, currentPageIndex, totalCount, nextChapter, sortedChapters.size) {
+        val curCh = currentChapter ?: return@LaunchedEffect
+        if (totalCount <= 0 || sortedChapters.isEmpty()) return@LaunchedEffect
+        if (currentIdxInList >= 0) {
+            repository.syncNewChaptersOnRead(mangaKey, currentIdxInList, sortedChapters)
+        }
+        val reachedEnd = currentPageIndex >= (totalCount - 2).coerceAtLeast(0) ||
+            totalCount <= 3 ||
+            (currentPageIndex.toFloat() / totalCount.toFloat() >= 0.65f)
+        if (nextChapter == null && reachedEnd && finishedLatestRecordedChapterId != curCh.id) {
+            finishedLatestRecordedChapterId = curCh.id
+            repository.onFinishedLatestChapter(mangaKey, sortedChapters)
         }
     }
 
@@ -577,6 +631,8 @@ fun ReaderScreen(
                         itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
                             ReaderPageImage(
                                 page = page,
+                                chapterKey = currentChapter?.uniqueKey.orEmpty(),
+                                frameCacheManager = repository.frameCacheManager,
                                 fillHeight = false,
                                 isTrueBlack = isTrueBlack,
                                 colorFilter = imageColorFilter,
@@ -601,6 +657,8 @@ fun ReaderScreen(
                         if (pageIdx < pages.size) {
                             ZoomablePage(
                                 page = pages[pageIdx],
+                                chapterKey = currentChapter?.uniqueKey.orEmpty(),
+                                frameCacheManager = repository.frameCacheManager,
                                 isTrueBlack = isTrueBlack,
                                 colorFilter = imageColorFilter,
                                 onSingleTap = { showReaderUi = !showReaderUi }
@@ -1615,6 +1673,8 @@ private fun buildTrueBlackColorFilter(thresholdFraction: Float): ColorFilter {
 @Composable
 private fun ZoomablePage(
     page: PageItem,
+    chapterKey: String,
+    frameCacheManager: ReaderFrameCacheManager?,
     isTrueBlack: Boolean,
     colorFilter: ColorFilter?,
     onSingleTap: () -> Unit
@@ -1655,6 +1715,8 @@ private fun ZoomablePage(
     ) {
         ReaderPageImage(
             page = page,
+            chapterKey = chapterKey,
+            frameCacheManager = frameCacheManager,
             fillHeight = true,
             isTrueBlack = isTrueBlack,
             colorFilter = colorFilter,
@@ -1666,17 +1728,31 @@ private fun ZoomablePage(
 @Composable
 private fun ReaderPageImage(
     page: PageItem,
+    chapterKey: String = "",
+    frameCacheManager: ReaderFrameCacheManager? = null,
     fillHeight: Boolean,
     isTrueBlack: Boolean = false,
     colorFilter: ColorFilter? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val request = remember(page) {
+    val cachedFrameFile = remember(page, chapterKey) {
+        if (page.localPath.isNullOrBlank() && chapterKey.isNotBlank()) {
+            frameCacheManager?.getCachedPageFile(chapterKey, page.index)
+        } else {
+            null
+        }
+    }
+    val request = remember(page, cachedFrameFile) {
+        val dataSource: Any = when {
+            !page.localPath.isNullOrBlank() -> File(page.localPath)
+            cachedFrameFile != null && cachedFrameFile.exists() -> cachedFrameFile
+            else -> page.imageUrl
+        }
         val builder = ImageRequest.Builder(context)
-            .data(if (!page.localPath.isNullOrBlank()) File(page.localPath) else page.imageUrl)
+            .data(dataSource)
             .crossfade(false)
-        if (!page.referer.isNullOrBlank() && page.localPath.isNullOrBlank()) {
+        if (!page.referer.isNullOrBlank() && dataSource is String) {
             builder.addHeader("Referer", page.referer)
         }
         builder.build()

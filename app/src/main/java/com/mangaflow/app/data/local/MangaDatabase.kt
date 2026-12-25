@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
@@ -38,7 +40,10 @@ data class LibraryMangaEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
     val lastReadChapterId: String? = null,
-    val lastReadChapterTitle: String? = null
+    val lastReadChapterTitle: String? = null,
+    val trackNewChapters: Boolean = false,
+    val lastKnownChapterCount: Int = 0,
+    val newChaptersCount: Int = 0
 ) {
     fun toMangaItem(): MangaItem = MangaItem(
         sourceId = sourceId,
@@ -121,6 +126,15 @@ interface LibraryDao {
 
     @Query("UPDATE library_manga SET localCoverPath = :path WHERE uniqueKey = :uniqueKey")
     suspend fun updateLocalCover(uniqueKey: String, path: String)
+
+    @Query("SELECT * FROM library_manga WHERE trackNewChapters = 1")
+    suspend fun getTrackedForNewChapters(): List<LibraryMangaEntity>
+
+    @Query("UPDATE library_manga SET trackNewChapters = :track, lastKnownChapterCount = :knownCount, newChaptersCount = :newCount WHERE uniqueKey = :uniqueKey")
+    suspend fun updateChapterTracking(uniqueKey: String, track: Boolean, knownCount: Int, newCount: Int)
+
+    @Query("UPDATE library_manga SET newChaptersCount = :newCount WHERE uniqueKey = :uniqueKey")
+    suspend fun updateNewChaptersCount(uniqueKey: String, newCount: Int)
 }
 
 @Dao
@@ -165,7 +179,7 @@ interface DownloadDao {
         ChapterProgressEntity::class,
         DownloadedChapterEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MangaDatabase : RoomDatabase() {
@@ -177,13 +191,25 @@ abstract class MangaDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MangaDatabase? = null
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE library_manga ADD COLUMN trackNewChapters INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE library_manga ADD COLUMN lastKnownChapterCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE library_manga ADD COLUMN newChaptersCount INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): MangaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MangaDatabase::class.java,
                     "mangaflow.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

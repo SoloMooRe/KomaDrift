@@ -23,9 +23,12 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,6 +77,9 @@ fun MenuScreen(
     val selectedLanguage by repository.preferences.selectedLanguage.collectAsState()
     val readerMode by repository.preferences.readerMode.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
+    val autoDownloadOnRead by repository.preferences.autoDownloadOnRead.collectAsState()
+    val autoDownloadOnWifi by repository.preferences.autoDownloadOnWifi.collectAsState()
+    val autoDownloadOnMobile by repository.preferences.autoDownloadOnMobile.collectAsState()
     val darkTheme by repository.preferences.darkTheme.collectAsState()
     val highRefreshRate by repository.preferences.highRefreshRate.collectAsState()
     val autoCheckUpdates by repository.preferences.autoCheckUpdates.collectAsState()
@@ -209,6 +215,67 @@ fun MenuScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.DownloadForOffline, contentDescription = null, modifier = Modifier.size(19.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text("Автоскачка при чтении", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = "Открываемые главы сразу сохраняются в «Загрузки»",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = autoDownloadOnRead,
+                                onCheckedChange = { repository.preferences.setAutoDownloadOnRead(it) }
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Автоскачка через сеть",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CompactChip(
+                                    label = "Wi-Fi",
+                                    selected = autoDownloadOnWifi,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Wifi,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    onClick = { repository.preferences.setAutoDownloadOnWifi(!autoDownloadOnWifi) }
+                                )
+                                CompactChip(
+                                    label = "Мобильная сеть",
+                                    selected = autoDownloadOnMobile,
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SignalCellularAlt,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    onClick = { repository.preferences.setAutoDownloadOnMobile(!autoDownloadOnMobile) }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.DarkMode, contentDescription = null, modifier = Modifier.size(19.dp))
                                 Spacer(Modifier.width(8.dp))
@@ -336,7 +403,7 @@ fun MenuScreen(
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Кэш и временные файлы",
+                                    text = "Кэш фреймов и временные файлы",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -344,7 +411,7 @@ fun MenuScreen(
                                     text = if (cacheSizeBytes < 0L) {
                                         "Подсчёт размера кэша..."
                                     } else {
-                                        "Занято: ${AppCacheCleaner.formatBytes(cacheSizeBytes)} (старые APK, обложки, кэш)"
+                                        "Занято: ${AppCacheCleaner.formatBytes(cacheSizeBytes)} • лимит кэша 500 МБ • автоочистка раз в неделю"
                                     },
                                     fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -353,7 +420,7 @@ fun MenuScreen(
                         }
 
                         Text(
-                            text = "Входы в аккаунты, библиотека и скачанные главы манги не удаляются.",
+                            text = "Данные входа в аккаунты, библиотека и скачанные вручную главы не удаляются.",
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -88,6 +88,7 @@ import com.mangaflow.app.ui.components.CompactSearchBar
 import com.mangaflow.app.ui.components.CompactTopBar
 import com.mangaflow.app.ui.components.MangaCoverImage
 import com.mangaflow.app.ui.components.MangaGridCard
+import com.mangaflow.app.ui.components.NewChaptersRedBadge
 import com.mangaflow.app.ui.theme.AmberWarn
 import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
@@ -216,7 +217,9 @@ fun LibraryScreen(
                     LibrarySortOption.ADDED_DATE -> list.sortedByDescending { it.addedAt }
                     LibrarySortOption.READ_DATE -> list.sortedByDescending { maxOf(it.lastReadAt, it.addedAt) }
                 }
-                if (sortDesc) sorted else sorted.reversed()
+                val ordered = if (sortDesc) sorted else sorted.reversed()
+                // Always pin titles with newly released chapters at the very top of the Library list
+                ordered.sortedByDescending { if (it.newChaptersCount > 0) 1 else 0 }
             }
     }
 
@@ -429,6 +432,7 @@ fun LibraryScreen(
                         langBadge = langBadge,
                         categoryBadge = entity.category.labelRu,
                         downloadedCount = downloadsByManga[entity.uniqueKey] ?: 0,
+                        newChaptersCount = entity.newChaptersCount,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
                         onClick = {
@@ -945,6 +949,13 @@ private fun LibraryListRow(
                             ) {}
                         }
                     }
+                } else if (entity.newChaptersCount > 0) {
+                    NewChaptersRedBadge(
+                        count = entity.newChaptersCount,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                    )
                 }
             }
 
@@ -1003,6 +1014,20 @@ private fun LibraryListRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (entity.newChaptersCount > 0) {
+                            Surface(
+                                color = Color(0xFFE53935).copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "+${entity.newChaptersCount} нов.",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFF5252),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (downloadedCount > 0) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

@@ -168,6 +168,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            LaunchedEffect(Unit) {
+                if (!offlineOnly) {
+                    repository.checkTrackedTitlesForNewChapters()
+                }
+            }
+
             CompositionLocalProvider(LocalSystemBarSafeInsets provides safeInsets) {
                 MangaFlowTheme(darkTheme = darkTheme) {
                     MangaFlowRoot(

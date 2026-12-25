@@ -49,11 +49,12 @@ object AppCacheCleaner {
             loader.diskCache?.clear()
         }
 
-        // 2. Delete all contents inside cacheDir (includes updates/, image_cache/, WebView HTTP cache, temp files)
+        // 2. Delete all contents inside cacheDir (includes reader_frame_cache/, updates/, image_cache/, WebView HTTP cache, temp files)
         context.cacheDir?.let { deleteChildren(it) }
         context.externalCacheDir?.let { deleteChildren(it) }
 
-        // 3. Clear in-memory repository caches (catalog, details, chapter lists)
+        // 3. Clear in-memory repository & frame cache indices (catalog, details, chapter lists)
+        repository.frameCacheManager?.clearMemoryIndex()
         repository.clearMemoryCaches()
 
         val afterBytes = calculateCacheSizeBytes(context)
