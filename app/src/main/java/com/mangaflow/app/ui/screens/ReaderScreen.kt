@@ -56,6 +56,8 @@ import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
@@ -108,6 +110,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -127,6 +130,7 @@ import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.SmallBadge
+import com.mangaflow.app.ui.components.WebBrowserOverlay
 import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
 import kotlinx.coroutines.launch
@@ -176,6 +180,8 @@ fun ReaderScreen(
     var content by remember { mutableStateOf<ChapterContent?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var retryTrigger by remember { mutableIntStateOf(0) }
+    var openWebViewUrl by remember { mutableStateOf<String?>(null) }
 
     // Both top bar, bottom bar, and system bars hide smoothly on scroll and toggle on tap!
     var showReaderUi by remember { mutableStateOf(true) }
@@ -202,21 +208,48 @@ fun ReaderScreen(
     val currentSourceId = currentChapter?.sourceId.orEmpty()
     val selectedServerId = imageServersMap[currentSourceId]
 
+    val chapterWebUrl = remember(currentChapter, currentSourceId, mangaKey) {
+        val ch = currentChapter
+        val extra = ch?.extraRef?.trim().orEmpty()
+        when {
+            extra.startsWith("http://") || extra.startsWith("https://") -> extra
+            ch != null && ch.sourceId == "comx" -> "https://com-x.life/reader/${ch.id.replace('_', '/')}"
+            else -> {
+                val mangaExtra = repository.getCachedManga(mangaKey)?.extraRef?.trim().orEmpty()
+                if (mangaExtra.startsWith("http://") || mangaExtra.startsWith("https://")) {
+                    mangaExtra
+                } else {
+                    val srcId = currentSourceId.ifBlank { mangaKey.substringBefore(":", "") }
+                    repository.sourceRegistry.getById(srcId)?.info?.baseUrl
+                        ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                }
+            }
+        }
+    }
+
     // Apply reader-only brightness (default 100%, restored to system on exit), OLED True Black window bg, status bar theme, AND true full-screen system bar hide/show!
-    DisposableEffect(readerBrightness, readerDarkTheme, readerTrueBlack, showReaderUi, activity, view) {
+    DisposableEffect(readerBrightness, readerDarkTheme, readerTrueBlack, showReaderUi, openWebViewUrl, appDarkTheme, activity, view) {
         val window = activity?.window
         if (window != null) {
             val lp = window.attributes
-            lp.screenBrightness = readerBrightness.coerceIn(0.05f, 1.0f)
+            lp.screenBrightness = if (openWebViewUrl != null) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                readerBrightness.coerceIn(0.05f, 1.0f)
+            }
             window.attributes = lp
-            if (readerDarkTheme && readerTrueBlack) {
+            if (openWebViewUrl == null && readerDarkTheme && readerTrueBlack) {
                 window.decorView.setBackgroundColor(AndroidColor.BLACK)
             }
 
             val controller = WindowCompat.getInsetsController(window, view)
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (showReaderUi) {
+            if (openWebViewUrl != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.isAppearanceLightStatusBars = !appDarkTheme
+                controller.isAppearanceLightNavigationBars = !appDarkTheme
+            } else if (showReaderUi) {
                 controller.show(WindowInsetsCompat.Type.systemBars())
                 controller.isAppearanceLightStatusBars = !readerDarkTheme
                 controller.isAppearanceLightNavigationBars = !readerDarkTheme
@@ -252,19 +285,20 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(mangaKey, currentChapterId, selectedServerId) {
+    LaunchedEffect(mangaKey, currentChapterId, selectedServerId, retryTrigger) {
         val isServerSwitchReload = currentChapter?.id == currentChapterId && content != null
+        val isManualRetry = retryTrigger > 0 && content == null
         val pageBeforeReload = currentPageIndex
         val forceFirstPage = startNextFromPageZero
         startNextFromPageZero = false
-        if (isServerSwitchReload) prefetchedNext = null
+        if (isServerSwitchReload || isManualRetry) prefetchedNext = null
 
         // Pause scroll/progress/auto-next collectors until the new chapter finishes scrolling to targetInitialPage!
         scrollSyncedForChapterId = null
         userScrolledCurrentChapter = false
 
         val targetFromCache = rawChapters.firstOrNull { it.id == currentChapterId }
-        val cachedPrefetch = if (!isServerSwitchReload) {
+        val cachedPrefetch = if (!isServerSwitchReload && !isManualRetry) {
             when {
                 prefetchedNext?.first == currentChapterId -> prefetchedNext?.second
                 targetFromCache != null -> repository.frameCacheManager?.getPreloadedContent(targetFromCache.uniqueKey)
@@ -609,9 +643,48 @@ fun ReaderScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(errorMsg!!, color = barContentColor, fontSize = 14.sp)
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onBack) { Text("Назад") }
+                        Text(
+                            text = errorMsg!!,
+                            color = barContentColor,
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        if (!chapterWebUrl.isNullOrBlank()) {
+                            Button(
+                                onClick = { openWebViewUrl = chapterWebUrl },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Открыть в браузере (WebView)")
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { retryTrigger++ },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Повторить")
+                            }
+                            OutlinedButton(
+                                onClick = onBack,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Назад")
+                            }
+                        }
                     }
                 }
             }
@@ -893,6 +966,18 @@ fun ReaderScreen(
                     }
                 }
             }
+        }
+
+        if (openWebViewUrl != null) {
+            WebBrowserOverlay(
+                initialUrl = openWebViewUrl!!,
+                title = currentChapter?.displayTitle ?: mangaTitle,
+                onClose = { openWebViewUrl = null },
+                onRetryInReader = {
+                    openWebViewUrl = null
+                    retryTrigger++
+                }
+            )
         }
     }
 

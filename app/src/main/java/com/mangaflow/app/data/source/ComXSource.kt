@@ -97,7 +97,7 @@ class ComXSource(
 
     private fun ensureNotBlocked(html: String, finalUrl: String) {
         if (finalUrl.contains("/_c?") || (html.contains("noindex,nofollow") && !html.contains("dle-content") && !html.contains("window.__DATA__"))) {
-            throw IOException("Com-X требует проверку браузера — откройте Com-X в Меню → Аккаунты")
+            throw IOException("Com-X требует проверку браузера — нажмите «Открыть в браузере (WebView)», дождитесь загрузки главы и вернитесь в ридер.")
         }
     }
 
