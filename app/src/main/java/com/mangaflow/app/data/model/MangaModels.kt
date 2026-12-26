@@ -230,6 +230,48 @@ data class ChapterItem(
                 base
             }
         }
+
+    companion object {
+        private fun parseNumeric(raw: String): Double? {
+            val clean = raw.trim().replace(',', '.')
+            clean.toDoubleOrNull()?.let { return it }
+            return Regex("(\\d+(?:\\.\\d+)?)").find(clean)?.groupValues?.get(1)?.toDoubleOrNull()
+        }
+
+        /**
+         * Sorts chapters strictly in ascending reading order regardless of translator/scanlator.
+         * Automatically detects whether chapter numbers reset per volume (Vol 1 Ch 1, Vol 2 Ch 1)
+         * vs continuous numbering across volumes (Ch 1..500), so missing volume numbers from one
+         * translator never push chapters out of order.
+         */
+        fun sortAscending(chapters: List<ChapterItem>): List<ChapterItem> {
+            if (chapters.size <= 1) return chapters
+            val numToDistinctNonBlankVolumes = HashMap<Double, MutableSet<Double>>()
+            for (ch in chapters) {
+                val n = parseNumeric(ch.number) ?: continue
+                val v = parseNumeric(ch.volume)?.takeIf { it > 0.0 } ?: continue
+                numToDistinctNonBlankVolumes.getOrPut(n) { HashSet() }.add(v)
+            }
+            val numbersResetPerVolume = numToDistinctNonBlankVolumes.values.any { it.size > 1 }
+            return if (numbersResetPerVolume) {
+                chapters.sortedWith(
+                    compareBy<ChapterItem>(
+                        { parseNumeric(it.volume) ?: Double.MAX_VALUE },
+                        { parseNumeric(it.number) ?: Double.MAX_VALUE },
+                        { it.id }
+                    )
+                )
+            } else {
+                chapters.sortedWith(
+                    compareBy<ChapterItem>(
+                        { parseNumeric(it.number) ?: Double.MAX_VALUE },
+                        { parseNumeric(it.volume) ?: Double.MAX_VALUE },
+                        { it.id }
+                    )
+                )
+            }
+        }
+    }
 }
 
 data class PageItem(

@@ -99,4 +99,25 @@ class MangaModelsTest {
         assertEquals(12345678L, parsed.apkSizeBytes)
         assertTrue(parsed.apkDownloadUrl.endsWith("KomaDrift.apk"))
     }
+
+    @Test
+    fun chapterSortingOrdersMixedTranslatorsChronologically() {
+        val mixed = listOf(
+            ChapterItem("remanga", "m1", "c4", "", number = "4", volume = "", scanlator = "Team B"),
+            ChapterItem("remanga", "m1", "c1", "", number = "1", volume = "1", scanlator = "Team A"),
+            ChapterItem("remanga", "m1", "c3", "", number = "3", volume = "1", scanlator = "Team B"),
+            ChapterItem("remanga", "m1", "c2", "", number = "2", volume = "", scanlator = "Team A"),
+            ChapterItem("remanga", "m1", "c10", "", number = "10", volume = "2", scanlator = "Team C")
+        )
+        val sorted = ChapterItem.sortAscending(mixed)
+        assertEquals(listOf("1", "2", "3", "4", "10"), sorted.map { it.number })
+
+        val perVol = listOf(
+            ChapterItem("rm", "m2", "v2c1", "", number = "1", volume = "2", scanlator = "Team B"),
+            ChapterItem("rm", "m2", "v1c2", "", number = "2", volume = "1", scanlator = "Team A"),
+            ChapterItem("rm", "m2", "v1c1", "", number = "1", volume = "1", scanlator = "Team A")
+        )
+        val sortedPerVol = ChapterItem.sortAscending(perVol)
+        assertEquals(listOf("v1c1", "v1c2", "v2c1"), sortedPerVol.map { it.id })
+    }
 }

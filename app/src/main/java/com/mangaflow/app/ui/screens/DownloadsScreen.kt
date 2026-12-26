@@ -60,8 +60,39 @@ fun DownloadsScreen(
     onOpenManga: (mangaKey: String) -> Unit
 ) {
     val activeTasksMap by repository.downloadManager.activeTasks.collectAsState()
-    val downloaded by repository.observeAllDownloads().collectAsState(initial = emptyList())
+    val rawDownloaded by repository.observeAllDownloads().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+
+    fun parseChNum(raw: String): Double {
+        val clean = raw.trim().replace(',', '.')
+        clean.toDoubleOrNull()?.let { return it }
+        return Regex("(\\d+(?:\\.\\d+)?)").find(clean)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.MAX_VALUE
+    }
+
+    // Group downloaded chapters by manga (newest activity first), and within each manga
+    // strictly sort chapters in ascending order regardless of translator or download finish time!
+    val downloaded = remember(rawDownloaded) {
+        if (rawDownloaded.size <= 1) return@remember rawDownloaded
+        val grouped = rawDownloaded.groupBy { it.mangaKey }
+        val mangaOrder = grouped.entries
+            .sortedByDescending { entry -> entry.value.maxOfOrNull { it.downloadedAt } ?: 0L }
+        mangaOrder.flatMap { (_, list) ->
+            val numToVols = HashMap<Double, MutableSet<Double>>()
+            list.forEach { e ->
+                val n = parseChNum(e.chapterNumber)
+                val v = parseChNum(e.chapterVolume)
+                if (n < Double.MAX_VALUE && v < Double.MAX_VALUE && v > 0.0) {
+                    numToVols.getOrPut(n) { HashSet() }.add(v)
+                }
+            }
+            val resetPerVol = numToVols.values.any { it.size > 1 }
+            if (resetPerVol) {
+                list.sortedWith(compareBy({ parseChNum(it.chapterVolume) }, { parseChNum(it.chapterNumber) }, { it.chapterId }))
+            } else {
+                list.sortedWith(compareBy({ parseChNum(it.chapterNumber) }, { parseChNum(it.chapterVolume) }, { it.chapterId }))
+            }
+        }
+    }
 
     val activeTasks = remember(activeTasksMap) {
         activeTasksMap.values.filter { it.status != DownloadStatus.COMPLETED }

@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -180,6 +181,9 @@ fun ReaderScreen(
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
+    var loadedChapterId by remember { mutableStateOf<String?>(null) }
+    var targetInitialPage by remember { mutableIntStateOf(0) }
+    var scrollSyncedForChapterId by remember { mutableStateOf<String?>(null) }
     var startNextFromPageZero by remember { mutableStateOf(false) }
     var userScrolledCurrentChapter by remember(currentChapterId) { mutableStateOf(false) }
     var autoSwitchedFromChapterId by remember { mutableStateOf<String?>(null) }
@@ -254,6 +258,10 @@ fun ReaderScreen(
         startNextFromPageZero = false
         if (isServerSwitchReload) prefetchedNext = null
 
+        // Pause scroll/progress/auto-next collectors until the new chapter finishes scrolling to targetInitialPage!
+        scrollSyncedForChapterId = null
+        userScrolledCurrentChapter = false
+
         val targetFromCache = rawChapters.firstOrNull { it.id == currentChapterId }
         val cachedPrefetch = if (!isServerSwitchReload) {
             when {
@@ -273,8 +281,20 @@ fun ReaderScreen(
                 currentChapter = target
                 scope.launch { runCatching { repository.markChapterOpened(mangaKey, target) } }
             }
+            val totalItems = when (cachedPrefetch) {
+                is ChapterContent.Pages -> cachedPrefetch.pages.size
+                is ChapterContent.NovelText -> cachedPrefetch.paragraphs.size
+            }
+            val desiredPage = if (forceFirstPage) {
+                0
+            } else {
+                val saved = if (target != null) repository.getSavedPage(target.uniqueKey) else 0
+                saved.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+            }
+            targetInitialPage = desiredPage
+            currentPageIndex = desiredPage
+            loadedChapterId = currentChapterId
             content = cachedPrefetch
-            currentPageIndex = 0
             isLoading = false
             return@LaunchedEffect
         }
@@ -295,7 +315,6 @@ fun ReaderScreen(
             repository.markChapterOpened(mangaKey, target)
 
             val loaded = repository.getChapterContent(target)
-            content = loaded
             val totalItems = when (loaded) {
                 is ChapterContent.Pages -> loaded.pages.size
                 is ChapterContent.NovelText -> loaded.paragraphs.size
@@ -305,7 +324,11 @@ fun ReaderScreen(
                 forceFirstPage -> 0
                 else -> repository.getSavedPage(target.uniqueKey)
             }
-            currentPageIndex = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+            val desiredPage = restoredPage.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
+            targetInitialPage = desiredPage
+            currentPageIndex = desiredPage
+            loadedChapterId = target.id
+            content = loaded
         } catch (e: Exception) {
             errorMsg = e.message ?: "Ошибка загрузки главы"
             content = null
@@ -314,21 +337,25 @@ fun ReaderScreen(
         }
     }
 
-    // Sort chapters ascending (from Chapter 1) and keep same translator when navigating chapters
-    val sortedChapters = remember(rawChapters, currentChapter) {
+    // Sort chapters strictly in ascending reading order regardless of translator:
+    // if multiple translators translated the same chapter number, prefer the active chapter/translator
+    // so there are no duplicate numbers while seamlessly continuing across translators!
+    val sortedChapters = remember(rawChapters, currentChapterId, currentChapter?.scanlator) {
         val curScan = currentChapter?.scanlator.orEmpty()
-        val scoped = if (curScan.isNotBlank()) {
-            val same = rawChapters.filter { it.scanlator == curScan }
-            if (same.size > 1) same else rawChapters
-        } else {
-            rawChapters
+        val orderedAll = ChapterItem.sortAscending(rawChapters)
+        val groupedBySlot = linkedMapOf<String, MutableList<ChapterItem>>()
+        for (ch in orderedAll) {
+            val num = ch.number.trim()
+            val vol = ch.volume.trim()
+            val slotKey = if (num.isNotBlank()) "${vol}_${num}" else ch.id
+            groupedBySlot.getOrPut(slotKey) { mutableListOf() }.add(ch)
         }
-        scoped.sortedWith(
-            compareBy<ChapterItem>(
-                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
-                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
-            )
-        )
+        val deduplicated = groupedBySlot.values.map { candidates ->
+            candidates.firstOrNull { it.id == currentChapterId }
+                ?: candidates.firstOrNull { curScan.isNotBlank() && it.scanlator == curScan }
+                ?: candidates.first()
+        }
+        ChapterItem.sortAscending(deduplicated)
     }
 
     val currentIdxInList = sortedChapters.indexOfFirst { it.id == currentChapterId }
@@ -341,18 +368,21 @@ fun ReaderScreen(
         markCurrentFinished: Boolean,
         startAtFirstPage: Boolean = false
     ) {
-        scope.launch {
-            val cur = currentChapter
-            val total = when (val c = content) {
-                is ChapterContent.Pages -> c.pages.size
-                is ChapterContent.NovelText -> c.paragraphs.size
-                null -> 0
+        // Immediately lock scroll sync before switching chapter so stale scroll position never leaks
+        scrollSyncedForChapterId = null
+        userScrolledCurrentChapter = false
+        startNextFromPageZero = startAtFirstPage
+        val cur = currentChapter
+        val total = when (val c = content) {
+            is ChapterContent.Pages -> c.pages.size
+            is ChapterContent.NovelText -> c.paragraphs.size
+            null -> 0
+        }
+        currentChapterId = target.id
+        if (markCurrentFinished && cur != null && total > 0) {
+            scope.launch {
+                runCatching { repository.saveReadingProgress(mangaKey, cur, total - 1, total) }
             }
-            if (markCurrentFinished && cur != null && total > 0) {
-                repository.saveReadingProgress(mangaKey, cur, total - 1, total)
-            }
-            startNextFromPageZero = startAtFirstPage
-            currentChapterId = target.id
         }
     }
 
@@ -416,8 +446,8 @@ fun ReaderScreen(
     )
 
     // Auto-close top bar, bottom bar, AND status bar immediately when user starts scrolling/swiping!
-    LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress) {
-        if (listState.isScrollInProgress || pagerState.isScrollInProgress) {
+    LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress, scrollSyncedForChapterId) {
+        if (scrollSyncedForChapterId == currentChapterId && (listState.isScrollInProgress || pagerState.isScrollInProgress)) {
             userScrolledCurrentChapter = true
             if (showReaderUi) {
                 showReaderUi = false
@@ -483,19 +513,33 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(content, readerMode) {
-        if (totalCount > 0) {
-            val safe = currentPageIndex.coerceIn(0, totalCount - 1)
+    // Sync scroll position BEFORE enabling progress/auto-next collectors so new chapter ALWAYS starts on exact page 1!
+    LaunchedEffect(loadedChapterId, content, readerMode) {
+        val loadedId = loadedChapterId
+        if (loadedId != null && loadedId == currentChapterId && totalCount > 0) {
+            val safe = targetInitialPage.coerceIn(0, totalCount - 1)
             if (isVerticalMode) {
-                listState.scrollToItem(safe)
+                listState.scrollToItem(safe, 0)
+                withFrameNanos { }
+                if (listState.firstVisibleItemIndex != safe || listState.firstVisibleItemScrollOffset != 0) {
+                    listState.scrollToItem(safe, 0)
+                }
             } else {
                 pagerState.scrollToPage(safe)
+                withFrameNanos { }
+                if (pagerState.currentPage != safe) {
+                    pagerState.scrollToPage(safe)
+                }
             }
+            currentPageIndex = safe
+            userScrolledCurrentChapter = false
+            autoSwitchedFromChapterId = null
+            scrollSyncedForChapterId = loadedId
         }
     }
 
-    LaunchedEffect(listState, content, currentChapter, readerMode) {
-        if (isVerticalMode && totalCount > 0 && currentChapter != null) {
+    LaunchedEffect(listState, content, currentChapter, readerMode, scrollSyncedForChapterId) {
+        if (isVerticalMode && totalCount > 0 && currentChapter != null && scrollSyncedForChapterId == currentChapterId) {
             snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
                 val clamped = idx.coerceIn(0, totalCount - 1)
                 currentPageIndex = clamped
@@ -505,8 +549,8 @@ fun ReaderScreen(
     }
 
     // Vertical auto-switch: when user scrolls past the last page into the end sentinel, jump straight to page 1 of next chapter
-    LaunchedEffect(listState, content, currentChapterId, nextChapter, readerAutoNextChapter, isVerticalMode, isLoading) {
-        if (isVerticalMode && readerAutoNextChapter && !isLoading && nextChapter != null && totalCount > 0) {
+    LaunchedEffect(listState, content, currentChapterId, nextChapter, readerAutoNextChapter, isVerticalMode, isLoading, scrollSyncedForChapterId) {
+        if (isVerticalMode && readerAutoNextChapter && !isLoading && nextChapter != null && totalCount > 0 && scrollSyncedForChapterId == currentChapterId) {
             val endSentinelIndex = if (isNovel) totalCount + 1 else totalCount
             snapshotFlow {
                 val visible = listState.layoutInfo.visibleItemsInfo
@@ -521,13 +565,14 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(pagerState, content, currentChapter, readerMode, readerAutoNextChapter, nextChapter, isLoading) {
-        if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null) {
+    LaunchedEffect(pagerState, content, currentChapter, readerMode, readerAutoNextChapter, nextChapter, isLoading, scrollSyncedForChapterId) {
+        if (!isVerticalMode && pagesList.isNotEmpty() && currentChapter != null && scrollSyncedForChapterId == currentChapterId) {
             snapshotFlow { pagerState.currentPage }.collect { idx ->
                 if (hasHorizontalAutoNextSentinel && idx >= pagesList.size) {
-                    if (!isLoading && nextChapter != null && autoSwitchedFromChapterId != currentChapterId) {
+                    val targetNext = nextChapter
+                    if (!isLoading && targetNext != null && autoSwitchedFromChapterId != currentChapterId) {
                         autoSwitchedFromChapterId = currentChapterId
-                        switchToChapter(nextChapter, markCurrentFinished = true, startAtFirstPage = true)
+                        switchToChapter(targetNext, markCurrentFinished = true, startAtFirstPage = true)
                     }
                 } else {
                     val clamped = idx.coerceIn(0, pagesList.lastIndex)

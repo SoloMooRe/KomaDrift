@@ -250,17 +250,12 @@ fun MangaDetailsScreen(
     val hasMultipleTranslators = translatorsWithCounts.size > 1
 
     val displayedChapters = remember(details, reverseOrder, chapterLangFilter, selectedTranslator) {
-        // Default: ascending order starting from Chapter 1!
+        // Default: ascending order starting from Chapter 1 regardless of translator
         val filtered = details?.chapters.orEmpty().filter { ch ->
             (chapterLangFilter == MangaLanguage.ALL || ch.language == chapterLangFilter) &&
                 (selectedTranslator == null || ch.scanlator == selectedTranslator)
         }
-        val ascending = filtered.sortedWith(
-            compareBy<ChapterItem>(
-                { it.volume.toDoubleOrNull() ?: Double.MAX_VALUE },
-                { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
-            )
-        )
+        val ascending = ChapterItem.sortAscending(filtered)
         if (reverseOrder) ascending.reversed() else ascending
     }
 
@@ -1049,19 +1044,16 @@ private fun DownloadChaptersSheet(
     onDismiss: () -> Unit
 ) {
     var chosenTranslator by remember {
-        mutableStateOf(
-            initialTranslator ?: translators.firstOrNull()?.first?.takeIf { translators.size > 1 }
-        )
+        mutableStateOf(initialTranslator)
     }
 
     val availableChapters = remember(allChapters, chosenTranslator, downloadedKeys) {
-        allChapters
-            .filter { ch ->
-                !ch.isPaid &&
-                    ch.uniqueKey !in downloadedKeys &&
-                    (chosenTranslator == null || ch.scanlator == chosenTranslator)
-            }
-            .reversed() // chronological order: Chapter 1 -> latest
+        val filtered = allChapters.filter { ch ->
+            !ch.isPaid &&
+                ch.uniqueKey !in downloadedKeys &&
+                (chosenTranslator == null || ch.scanlator == chosenTranslator)
+        }
+        ChapterItem.sortAscending(filtered)
     }
 
     val selectedKeys = remember(chosenTranslator) { mutableStateListOf<String>() }

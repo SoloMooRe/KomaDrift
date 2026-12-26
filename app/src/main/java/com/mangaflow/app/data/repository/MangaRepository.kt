@@ -504,18 +504,20 @@ class MangaRepository(
         dbEntity: LibraryMangaEntity?
     ): MangaDetails {
         val downloaded = downloadDao.getForManga(baseManga.uniqueKey)
-        val offlineChapters = downloaded.map { d ->
-            ChapterItem(
-                sourceId = d.sourceId,
-                mangaId = d.mangaId,
-                id = d.chapterId,
-                title = d.chapterTitle,
-                number = d.chapterNumber,
-                volume = d.chapterVolume,
-                language = MangaLanguage.entries.firstOrNull { it.code == d.languageCode } ?: MangaLanguage.RU,
-                contentType = d.contentType
-            )
-        }
+        val offlineChapters = ChapterItem.sortAscending(
+            downloaded.map { d ->
+                ChapterItem(
+                    sourceId = d.sourceId,
+                    mangaId = d.mangaId,
+                    id = d.chapterId,
+                    title = d.chapterTitle,
+                    number = d.chapterNumber,
+                    volume = d.chapterVolume,
+                    language = MangaLanguage.entries.firstOrNull { it.code == d.languageCode } ?: MangaLanguage.RU,
+                    contentType = d.contentType
+                )
+            }
+        )
         chaptersMemoryCache[baseManga.uniqueKey] = offlineChapters
         return MangaDetails(
             manga = dbEntity?.toMangaItem() ?: baseManga,
