@@ -48,9 +48,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -85,6 +85,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -486,17 +487,23 @@ fun ReaderScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    // Fresh LazyListState & PagerState per loaded chapter so previous chapter's bottom
+    // overscroll stretch / fling momentum / gesture lock NEVER carries into the new chapter!
+    val listState = remember(loadedChapterId) {
+        LazyListState(firstVisibleItemIndex = targetInitialPage.coerceAtLeast(0))
+    }
     val pagesList = (content as? ChapterContent.Pages)?.pages.orEmpty()
     val isVerticalMode = isNovel || readerMode == ReaderMode.WEBTOON || readerMode == ReaderMode.BOTTOM_TO_TOP
     val hasHorizontalAutoNextSentinel = !isVerticalMode && readerAutoNextChapter && nextChapter != null && pagesList.isNotEmpty()
-    val pagerState = rememberPagerState(
-        initialPage = 0,
-        pageCount = { (pagesList.size + if (hasHorizontalAutoNextSentinel) 1 else 0).coerceAtLeast(1) }
-    )
+    val pagerState = key(loadedChapterId) {
+        rememberPagerState(
+            initialPage = targetInitialPage.coerceAtLeast(0),
+            pageCount = { (pagesList.size + if (hasHorizontalAutoNextSentinel) 1 else 0).coerceAtLeast(1) }
+        )
+    }
 
     // Auto-close top bar, bottom bar, AND status bar immediately when user starts scrolling/swiping!
-    LaunchedEffect(listState.isScrollInProgress, pagerState.isScrollInProgress, scrollSyncedForChapterId) {
+    LaunchedEffect(listState, pagerState, listState.isScrollInProgress, pagerState.isScrollInProgress, scrollSyncedForChapterId) {
         if (scrollSyncedForChapterId == currentChapterId && (listState.isScrollInProgress || pagerState.isScrollInProgress)) {
             userScrolledCurrentChapter = true
             if (showReaderUi) {
@@ -706,74 +713,41 @@ fun ReaderScreen(
 
             content is ChapterContent.NovelText -> {
                 val novel = content as ChapterContent.NovelText
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(
-                        top = safeInsets.top + 24.dp,
-                        bottom = 86.dp + safeInsets.bottom,
-                        start = 18.dp,
-                        end = 18.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { showReaderUi = !showReaderUi })
-                        }
-                ) {
-                    item {
-                        Text(
-                            text = novel.title,
-                            fontSize = (novelFontSize + 4).sp,
-                            lineHeight = (novelFontSize + 10).sp,
-                            fontWeight = FontWeight.Bold,
-                            color = novelTextColor,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
-                    itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
-                        Text(
-                            text = paragraph,
-                            fontSize = novelFontSize.sp,
-                            lineHeight = (novelFontSize * 1.55f).sp,
-                            color = novelTextColor
-                        )
-                    }
-                    item {
-                        ChapterEndFooter(
-                            nextChapter = nextChapter,
-                            autoNextEnabled = readerAutoNextChapter,
-                            subtleColor = barSubtleColor,
-                            onNext = { switchToChapter(it, markCurrentFinished = true, startAtFirstPage = true) }
-                        )
-                    }
-                }
-            }
-
-            content is ChapterContent.Pages -> {
-                val pages = (content as ChapterContent.Pages).pages
-                if (isVerticalMode) {
+                key(loadedChapterId) {
                     LazyColumn(
                         state = listState,
-                        reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
+                        contentPadding = PaddingValues(
+                            top = safeInsets.top + 24.dp,
+                            bottom = 86.dp + safeInsets.bottom,
+                            start = 18.dp,
+                            end = 18.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy((novelFontSize * 0.65f).dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(Unit) {
                                 detectTapGestures(onTap = { showReaderUi = !showReaderUi })
                             }
                     ) {
-                        itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
-                            ReaderPageImage(
-                                page = page,
-                                chapterKey = currentChapter?.uniqueKey.orEmpty(),
-                                frameCacheManager = repository.frameCacheManager,
-                                fillHeight = false,
-                                isTrueBlack = isTrueBlack,
-                                colorFilter = imageColorFilter,
-                                modifier = Modifier.fillMaxWidth()
+                        item(key = "novel_title_${loadedChapterId.orEmpty()}") {
+                            Text(
+                                text = novel.title,
+                                fontSize = (novelFontSize + 4).sp,
+                                lineHeight = (novelFontSize + 10).sp,
+                                fontWeight = FontWeight.Bold,
+                                color = novelTextColor,
+                                modifier = Modifier.padding(bottom = 8.dp)
                             )
                         }
-                        item {
+                        itemsIndexed(novel.paragraphs, key = { idx, _ -> "p_$idx" }) { _, paragraph ->
+                            Text(
+                                text = paragraph,
+                                fontSize = novelFontSize.sp,
+                                lineHeight = (novelFontSize * 1.55f).sp,
+                                color = novelTextColor
+                            )
+                        }
+                        item(key = "novel_end_${loadedChapterId.orEmpty()}") {
                             ChapterEndFooter(
                                 nextChapter = nextChapter,
                                 autoNextEnabled = readerAutoNextChapter,
@@ -782,34 +756,73 @@ fun ReaderScreen(
                             )
                         }
                     }
+                }
+            }
+
+            content is ChapterContent.Pages -> {
+                val pages = (content as ChapterContent.Pages).pages
+                if (isVerticalMode) {
+                    key(loadedChapterId) {
+                        LazyColumn(
+                            state = listState,
+                            reverseLayout = (readerMode == ReaderMode.BOTTOM_TO_TOP),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onTap = { showReaderUi = !showReaderUi })
+                                }
+                        ) {
+                            itemsIndexed(pages, key = { idx, p -> "${idx}_${p.imageUrl}" }) { _, page ->
+                                ReaderPageImage(
+                                    page = page,
+                                    chapterKey = currentChapter?.uniqueKey.orEmpty(),
+                                    frameCacheManager = repository.frameCacheManager,
+                                    fillHeight = false,
+                                    isTrueBlack = isTrueBlack,
+                                    colorFilter = imageColorFilter,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            item(key = "pages_end_${loadedChapterId.orEmpty()}") {
+                                ChapterEndFooter(
+                                    nextChapter = nextChapter,
+                                    autoNextEnabled = readerAutoNextChapter,
+                                    subtleColor = barSubtleColor,
+                                    onNext = { switchToChapter(it, markCurrentFinished = true, startAtFirstPage = true) }
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        reverseLayout = (readerMode == ReaderMode.RTL),
-                        modifier = Modifier.fillMaxSize()
-                    ) { pageIdx ->
-                        if (pageIdx < pages.size) {
-                            ZoomablePage(
-                                page = pages[pageIdx],
-                                chapterKey = currentChapter?.uniqueKey.orEmpty(),
-                                frameCacheManager = repository.frameCacheManager,
-                                isTrueBlack = isTrueBlack,
-                                colorFilter = imageColorFilter,
-                                onSingleTap = { showReaderUi = !showReaderUi }
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = "Переход: ${nextChapter?.displayTitle ?: "Следующая глава"}",
-                                        color = barSubtleColor,
-                                        fontSize = 13.sp
-                                    )
+                    key(loadedChapterId) {
+                        HorizontalPager(
+                            state = pagerState,
+                            reverseLayout = (readerMode == ReaderMode.RTL),
+                            modifier = Modifier.fillMaxSize()
+                        ) { pageIdx ->
+                            if (pageIdx < pages.size) {
+                                ZoomablePage(
+                                    page = pages[pageIdx],
+                                    chapterKey = currentChapter?.uniqueKey.orEmpty(),
+                                    frameCacheManager = repository.frameCacheManager,
+                                    isTrueBlack = isTrueBlack,
+                                    colorFilter = imageColorFilter,
+                                    onSingleTap = { showReaderUi = !showReaderUi }
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                        Spacer(Modifier.height(10.dp))
+                                        Text(
+                                            text = "Переход: ${nextChapter?.displayTitle ?: "Следующая глава"}",
+                                            color = barSubtleColor,
+                                            fontSize = 13.sp
+                                        )
+                                    }
                                 }
                             }
                         }
