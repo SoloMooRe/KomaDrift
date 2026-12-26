@@ -15,6 +15,7 @@ import com.mangaflow.app.data.model.DownloadTaskState
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.network.ImageValidation
 import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
@@ -206,9 +207,9 @@ class ChapterDownloadManager(
                     )
                 )
 
-                // Reuse frame-cached file on disk if already preloaded by ReaderFrameCacheManager
+                // Reuse frame-cached file on disk if already preloaded by ReaderFrameCacheManager and valid image
                 val cachedFrame = frameCacheManager?.getCachedPageFile(key, page.index)
-                if (cachedFrame != null && cachedFrame.exists() && cachedFrame.length() > 0L) {
+                if (cachedFrame != null && ImageValidation.isValidImageFile(cachedFrame)) {
                     val ext = cachedFrame.extension.ifBlank { "jpg" }
                     val outFile = File(dir, "%04d.%s".format(idx, ext))
                     cachedFrame.copyTo(outFile, overwrite = true)
@@ -241,11 +242,20 @@ class ChapterDownloadManager(
                                 }
                             } else {
                                 val bytes = resp.body?.bytes() ?: throw IllegalStateException("Пустой ответ стр. ${idx + 1}")
-                                val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
-                                val outFile = File(dir, "%04d.%s".format(idx, ext))
-                                outFile.writeBytes(bytes)
-                                totalBytes += bytes.size
-                                pageSuccess = true
+                                if (!ImageValidation.isValidImageBytes(bytes)) {
+                                    val err = IllegalStateException("Повреждённый ответ стр. ${idx + 1} (не изображение)")
+                                    if (attempt < 2) {
+                                        lastPageError = err
+                                    } else {
+                                        throw err
+                                    }
+                                } else {
+                                    val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                                    val outFile = File(dir, "%04d.%s".format(idx, ext))
+                                    outFile.writeBytes(bytes)
+                                    totalBytes += bytes.size
+                                    pageSuccess = true
+                                }
                             }
                         }
                     } catch (ce: CancellationException) {

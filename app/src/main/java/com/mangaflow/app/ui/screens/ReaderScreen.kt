@@ -213,7 +213,6 @@ fun ReaderScreen(
         val extra = ch?.extraRef?.trim().orEmpty()
         when {
             extra.startsWith("http://") || extra.startsWith("https://") -> extra
-            ch != null && ch.sourceId == "comx" -> "https://com-x.life/reader/${ch.id.replace('_', '/')}"
             else -> {
                 val mangaExtra = repository.getCachedManga(mangaKey)?.extraRef?.trim().orEmpty()
                 if (mangaExtra.startsWith("http://") || mangaExtra.startsWith("https://")) {
@@ -1867,14 +1866,18 @@ private fun ReaderPageImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val cachedFrameFile = remember(page, chapterKey) {
+    var retryNonce by remember(page, chapterKey) { mutableIntStateOf(0) }
+    var imageFailed by remember(page, chapterKey) { mutableStateOf(false) }
+    val cacheVersion by (frameCacheManager?.cacheVersion?.collectAsState() ?: remember { mutableStateOf(0L) })
+
+    val cachedFrameFile = remember(page, chapterKey, retryNonce, if (imageFailed) cacheVersion else 0L) {
         if (page.localPath.isNullOrBlank() && chapterKey.isNotBlank()) {
             frameCacheManager?.getCachedPageFile(chapterKey, page.index)
         } else {
             null
         }
     }
-    val request = remember(page, cachedFrameFile) {
+    val request = remember(page, cachedFrameFile, retryNonce) {
         val dataSource: Any = when {
             !page.localPath.isNullOrBlank() -> File(page.localPath)
             cachedFrameFile != null && cachedFrameFile.exists() -> cachedFrameFile
@@ -1883,6 +1886,11 @@ private fun ReaderPageImage(
         val builder = ImageRequest.Builder(context)
             .data(dataSource)
             .crossfade(false)
+        if (retryNonce > 0) {
+            builder.memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+            builder.diskCachePolicy(coil.request.CachePolicy.WRITE_ONLY)
+            builder.setParameter("retry", retryNonce)
+        }
         if (!page.referer.isNullOrBlank() && dataSource is String) {
             builder.addHeader("Referer", page.referer)
         }
@@ -1897,6 +1905,8 @@ private fun ReaderPageImage(
         contentDescription = "Страница ${page.index + 1}",
         contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
         colorFilter = colorFilter,
+        onSuccess = { imageFailed = false },
+        onError = { imageFailed = true },
         modifier = modifier,
         loading = {
             Box(
@@ -1914,17 +1924,31 @@ private fun ReaderPageImage(
                     .fillMaxWidth()
                     .height(200.dp)
                     .padding(16.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (isTrueBlack) Color.Black else Color(0xFF1A1D26),
                         RoundedCornerShape(10.dp)
-                    ),
+                    )
+                    .clickable {
+                        imageFailed = false
+                        retryNonce++
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "Не удалось загрузить стр. ${page.index + 1}",
-                    color = Color.LightGray,
-                    fontSize = 13.sp
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Не удалось загрузить стр. ${page.index + 1}",
+                        color = Color.LightGray,
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Нажмите, чтобы повторить",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     )

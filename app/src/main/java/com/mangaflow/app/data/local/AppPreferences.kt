@@ -25,7 +25,6 @@ class AppPreferences(context: Context) {
         "remanga",
         "mangabuff",
         "senkuro",
-        "comx",
         "readmanga",
         "seimanga",
         "selfmanga",
@@ -44,7 +43,7 @@ class AppPreferences(context: Context) {
     )
 
     private val allKnownSourceIds = listOf(
-        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff", "senkuro", "comx",
+        "mangalib", "hentailib", "slashlib", "remanga", "mangabuff", "senkuro",
         "readmanga", "seimanga", "selfmanga", "mintmanga",
         "mangadex", "weebcentral", "mangapill",
         "ranobelib", "librebook", "selflib", "freewebnovel", "novelbin"
@@ -158,7 +157,9 @@ class AppPreferences(context: Context) {
         }
         if (!senkuroComxMigrated) {
             stored.add("senkuro")
-            stored.add("comx")
+            dirty = true
+        }
+        if (stored.remove("comx")) {
             dirty = true
         }
         if (dirty) {

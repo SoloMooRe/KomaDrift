@@ -5,12 +5,14 @@ import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.network.ImageValidation
 import com.mangaflow.app.data.network.NetworkConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,6 +78,10 @@ class ReaderFrameCacheManager(
         val prefix = "%04d.".format(pageIndex)
         val match = dir.listFiles()?.firstOrNull {
             it.isFile && it.length() > 0L && it.name.startsWith(prefix) && !it.name.endsWith(".tmp")
+        } ?: return null
+        if (!ImageValidation.isValidImageFile(match)) {
+            runCatching { match.delete() }
+            return null
         }
         return match
     }
@@ -140,34 +146,47 @@ class ReaderFrameCacheManager(
             // Skip pages already present in frame cache
             if (getCachedPageFile(chapterKey, page.index) != null) continue
 
-            try {
-                val reqBuilder = Request.Builder().url(page.imageUrl)
-                if (!page.referer.isNullOrBlank()) {
-                    reqBuilder.header("Referer", page.referer)
-                }
-                if (page.fallbackUrls.isNotEmpty()) {
-                    reqBuilder.header(NetworkConstants.HEADER_FALLBACK_URLS, page.fallbackUrls.joinToString("|"))
-                }
-                client.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val bytes = resp.body?.bytes() ?: return@use
-                    if (bytes.isEmpty()) return@use
-                    val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
-                    val tmpFile = File(dir, "%04d.%s.tmp".format(page.index, ext))
-                    val finalFile = File(dir, "%04d.%s".format(page.index, ext))
-                    tmpFile.writeBytes(bytes)
-                    if (finalFile.exists()) finalFile.delete()
-                    if (!tmpFile.renameTo(finalFile)) {
-                        finalFile.writeBytes(bytes)
-                        tmpFile.delete()
+            var cachedOk = false
+            for (attempt in 0..1) {
+                try {
+                    val reqBuilder = Request.Builder().url(page.imageUrl)
+                    if (!page.referer.isNullOrBlank()) {
+                        reqBuilder.header("Referer", page.referer)
                     }
-                    _cacheVersion.value++
+                    if (page.fallbackUrls.isNotEmpty()) {
+                        reqBuilder.header(NetworkConstants.HEADER_FALLBACK_URLS, page.fallbackUrls.joinToString("|"))
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val bytes = resp.body?.bytes() ?: return@use
+                        if (!ImageValidation.isValidImageBytes(bytes)) return@use
+                        val ext = guessExtension(resp.header("Content-Type"), page.imageUrl)
+                        val tmpFile = File(dir, "%04d.%s.tmp".format(page.index, ext))
+                        val finalFile = File(dir, "%04d.%s".format(page.index, ext))
+                        tmpFile.writeBytes(bytes)
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!tmpFile.renameTo(finalFile)) {
+                            finalFile.writeBytes(bytes)
+                            tmpFile.delete()
+                        }
+                        _cacheVersion.value++
+                        cachedOk = true
+                    }
+                    if (cachedOk) {
+                        enforceSizeLimitIfNeeded()
+                        break
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Continue to retry or next frame
                 }
-                enforceSizeLimitIfNeeded()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Continue preloading remaining frames even if one page hiccups
+                if (attempt == 0) delay(350L)
+            }
+            if (page.imageUrl.contains("one-way.work", ignoreCase = true) ||
+                page.imageUrl.contains("rmr.rocks", ignoreCase = true)
+            ) {
+                delay(45L)
             }
         }
     }

@@ -111,7 +111,6 @@ class SourceRegistry(client: OkHttpClient) {
         ReMangaSource(client),
         MangaBuffSource(client),
         SenkuroSource(client),
-        ComXSource(client),
         MangaDexSource(client),
         WeebCentralSource(client),
         MangaPillSource(client),

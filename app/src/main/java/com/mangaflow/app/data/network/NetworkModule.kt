@@ -17,8 +17,84 @@ object NetworkConstants {
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     const val MANGADEX_USER_AGENT =
-        "KomaDrift/1.11.2 (Android; https://github.com/SoloMooRe/KomaDrift)"
+        "KomaDrift/1.12.2 (Android; https://github.com/SoloMooRe/KomaDrift)"
     const val HEADER_FALLBACK_URLS = "X-KomaDrift-Fallbacks"
+}
+
+/**
+ * Validates that downloaded image bytes / files / HTTP responses are genuine images
+ * (JPEG, PNG, GIF, WebP, BMP, AVIF/HEIF) and NOT HTML error pages, JSON errors, or GroupLe stubs.
+ */
+object ImageValidation {
+    fun isValidImageBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 64) return false
+        return hasImageMagicHeader(bytes, bytes.size)
+    }
+
+    fun isValidImageFile(file: File?): Boolean {
+        if (file == null || !file.exists() || !file.isFile) return false
+        val len = file.length()
+        if (len < 64L) return false
+        return try {
+            val header = ByteArray(32)
+            val read = file.inputStream().use { it.read(header) }
+            if (read < 12) false else hasImageMagicHeader(header, read)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun hasImageMagicHeader(buf: ByteArray, len: Int): Boolean {
+        if (len < 12) return false
+        val b0 = buf[0].toInt() and 0xFF
+        val b1 = buf[1].toInt() and 0xFF
+        val b2 = buf[2].toInt() and 0xFF
+        val b3 = buf[3].toInt() and 0xFF
+
+        // JPEG: FF D8 FF
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) return true
+        // GIF: GIF87a / GIF89a
+        if (b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38) return true
+        // WebP: RIFF....WEBP
+        if (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+            buf[8].toInt() == 0x57 && buf[9].toInt() == 0x45 &&
+            buf[10].toInt() == 0x42 && buf[11].toInt() == 0x50
+        ) return true
+        // BMP: BM
+        if (b0 == 0x42 && b1 == 0x4D) return true
+        // AVIF / HEIF / ISO BMFF: ....ftyp
+        if (buf[4].toInt() == 0x66 && buf[5].toInt() == 0x74 &&
+            buf[6].toInt() == 0x79 && buf[7].toInt() == 0x70
+        ) return true
+        // Reject obvious HTML / JSON / XML error payloads
+        val ascii = String(buf, 0, minOf(len, 24), Charsets.ISO_8859_1).trimStart().lowercase()
+        if (ascii.startsWith("<!doc") || ascii.startsWith("<html") ||
+            ascii.startsWith("<head") || ascii.startsWith("<body") ||
+            ascii.startsWith("<script") || ascii.startsWith("{")
+        ) return false
+        return false
+    }
+
+    fun isValidImageResponse(resp: Response): Boolean {
+        if (!resp.isSuccessful) return false
+        val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+        if (ct.startsWith("text/") || ct.contains("html") || ct.contains("json") || ct.contains("xml")) {
+            return false
+        }
+        val cl = resp.header("Content-Length")?.toLongOrNull()
+        if (cl != null && cl < 64L) {
+            return false
+        }
+        return try {
+            val peek = resp.peekBody(64L).bytes()
+            if (peek.size < 12) return false
+            hasImageMagicHeader(peek, peek.size)
+        } catch (_: Throwable) {
+            ct.startsWith("image/")
+        }
+    }
 }
 
 class NetworkModule(
@@ -106,9 +182,6 @@ class NetworkModule(
                     }
                 }
             }
-            host.contains("com-x.life") -> {
-                if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
-            }
             host.contains("mangapill.com") || host.contains("readdetectiveconan") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangapill.com/")
             }
@@ -127,9 +200,10 @@ class NetworkModule(
     }
 
     /**
-     * Automatically recovers failed image requests (HTTP 300/403/404/5xx or transient network errors)
-     * by trying query-stripped variants and backup CDN mirrors supplied via HEADER_FALLBACK_URLS
-     * (used by ReadManga / GroupLe chapters so Reader, FrameCache, and Downloads all recover seamlessly).
+     * Automatically recovers failed image requests (HTTP 300/403/404/429/5xx, fake HTTP 200 HTML/stub
+     * responses, or transient network errors) by validating image magic bytes, retrying transient
+     * hiccups with backoff, trying query-stripped & signed variants, backup CDN mirrors supplied
+     * via HEADER_FALLBACK_URLS, and Referer-stripped retries for GroupLe CDN hosts.
      */
     private val imageFallbackInterceptor = Interceptor { chain ->
         val original = chain.request()
@@ -140,14 +214,25 @@ class NetworkModule(
             original
         }
 
-        val candidates = linkedSetOf<String>()
         val primaryUrlStr = cleanPrimary.url.toString()
         val host = cleanPrimary.url.host.lowercase()
+        val pathLower = cleanPrimary.url.encodedPath.lowercase()
         val isGroupLeImgHost = host.contains("one-way.work") || host.contains("rmr.rocks") ||
             host.contains("grouple.co") || host.contains("mread.ru") || host.contains("zazaza.me")
+        val looksLikeImage = rawFallbacks != null ||
+            isGroupLeImgHost && (pathLower.endsWith(".jpg") || pathLower.endsWith(".jpeg") ||
+                pathLower.endsWith(".png") || pathLower.endsWith(".webp") ||
+                pathLower.endsWith(".gif") || pathLower.endsWith(".avif") ||
+                pathLower.contains("/auto/"))
 
+        if (!looksLikeImage) {
+            return@Interceptor chain.proceed(cleanPrimary)
+        }
+
+        val candidates = linkedSetOf<String>()
         if (rawFallbacks != null) {
-            rawFallbacks.split("|").map { it.trim() }.filter { it.startsWith("http") && it != primaryUrlStr }
+            rawFallbacks.split("|").map { it.trim() }
+                .filter { it.startsWith("http") && it != primaryUrlStr }
                 .forEach { candidates.add(it) }
         }
         if (isGroupLeImgHost && primaryUrlStr.contains("?")) {
@@ -158,30 +243,49 @@ class NetworkModule(
         var lastResponse: Response? = null
         var lastException: IOException? = null
 
-        try {
-            val resp = chain.proceed(cleanPrimary)
-            if (resp.isSuccessful) {
-                return@Interceptor resp
+        fun tryRequest(req: okhttp3.Request): Response? {
+            lastResponse?.close()
+            lastResponse = null
+            return try {
+                val resp = chain.proceed(req)
+                if (ImageValidation.isValidImageResponse(resp)) {
+                    resp
+                } else {
+                    lastResponse = resp
+                    null
+                }
+            } catch (e: IOException) {
+                lastException = e
+                null
             }
-            lastResponse = resp
-        } catch (e: IOException) {
-            lastException = e
         }
 
-        if (candidates.isNotEmpty()) {
-            for (altUrl in candidates) {
-                lastResponse?.close()
-                lastResponse = null
-                try {
-                    val altReq = cleanPrimary.newBuilder().url(altUrl).build()
-                    val altResp = chain.proceed(altReq)
-                    if (altResp.isSuccessful) {
-                        return@Interceptor altResp
-                    }
-                    lastResponse = altResp
-                } catch (e: IOException) {
-                    lastException = e
-                }
+        // 1. Primary attempt (+ 1 short backoff retry on transient rate-limit / 5xx / IO glitch)
+        tryRequest(cleanPrimary)?.let { return@Interceptor it }
+        val primaryCode = lastResponse?.code ?: 0
+        if (primaryCode == 429 || primaryCode in 500..599 || lastException != null) {
+            try { Thread.sleep(320L) } catch (_: InterruptedException) {}
+            tryRequest(cleanPrimary)?.let { return@Interceptor it }
+        }
+
+        // 2. Try every fallback URL (query-stripped, signed, g[5], rm_h.servers mirrors)
+        for (altUrl in candidates) {
+            val altReq = cleanPrimary.newBuilder().url(altUrl).build()
+            tryRequest(altReq)?.let { return@Interceptor it }
+            val altCode = lastResponse?.code ?: 0
+            if (altCode == 429 || altCode in 502..504) {
+                try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+            }
+        }
+
+        // 3. Final rescue for GroupLe CDNs that reject specific Referer headers: retry primary + first fallback without Referer
+        if (isGroupLeImgHost && cleanPrimary.header("Referer") != null) {
+            val noRefPrimary = cleanPrimary.newBuilder().removeHeader("Referer").build()
+            tryRequest(noRefPrimary)?.let { return@Interceptor it }
+            val firstAlt = candidates.firstOrNull()
+            if (firstAlt != null) {
+                val noRefAlt = cleanPrimary.newBuilder().url(firstAlt).removeHeader("Referer").build()
+                tryRequest(noRefAlt)?.let { return@Interceptor it }
             }
         }
 
@@ -193,8 +297,8 @@ class NetworkModule(
         .cookieJar(cookieJar)
         .addInterceptor(imageFallbackInterceptor)
         .addInterceptor(headersInterceptor)
-        .connectTimeout(14, TimeUnit.SECONDS)
-        .readTimeout(22, TimeUnit.SECONDS)
+        .connectTimeout(16, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(18, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()

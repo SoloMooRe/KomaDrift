@@ -605,9 +605,14 @@ class GroupLeSource(
                 throw IOException("Эта глава платная на ${info.name}. Переключите сайт в карточке тайтла.")
             }
 
-            val initIdx = html.indexOf("rm_h.readerInit(").takeIf { it >= 0 }
-                ?: html.indexOf("rm_h.readerDoInit(").takeIf { it >= 0 }
-                ?: html.indexOf("rm_h.readerInit")
+            val readerScript = doc.select("script").firstOrNull { s ->
+                val d = s.data()
+                d.contains("rm_h.readerInit(") || d.contains("rm_h.readerDoInit(")
+            }?.data() ?: html
+
+            val initIdx = readerScript.indexOf("rm_h.readerInit(").takeIf { it >= 0 }
+                ?: readerScript.indexOf("rm_h.readerDoInit(").takeIf { it >= 0 }
+                ?: readerScript.indexOf("rm_h.readerInit")
 
             if (initIdx < 0) {
                 if (attempt < 2) {
@@ -619,8 +624,8 @@ class GroupLeSource(
                 return emptyList()
             }
 
-            val arrStart = html.indexOf("[[", initIdx)
-            val arrEnd = if (arrStart >= 0) findMatchingArrayEnd(html, arrStart) else -1
+            val arrStart = findNestedArrayStart(readerScript, initIdx)
+            val arrEnd = if (arrStart >= 0) findMatchingArrayEnd(readerScript, arrStart) else -1
             if (arrStart < 0 || arrEnd < 0) {
                 if (attempt < 2) {
                     refreshGroupLeSsoSession(pageOrigin, force = true)
@@ -630,7 +635,7 @@ class GroupLeSource(
                 }
                 return emptyList()
             }
-            val block = html.substring(arrStart, arrEnd + 1)
+            val block = readerScript.substring(arrStart, arrEnd + 1)
 
             if (block.contains("/static/deleted")) {
                 if (attempt < 2) {
@@ -644,106 +649,9 @@ class GroupLeSource(
             }
 
             // Parse backup image CDN servers from 4th arg of rm_h.readerInit(chapterInfo, pics, isWeb, servers, ...)
-            val afterPics = html.substring(arrEnd + 1, minOf(html.length, arrEnd + 2000))
+            val afterPics = readerScript.substring(arrEnd + 1, minOf(readerScript.length, arrEnd + 4000))
             val backupServers = extractReaderServers(afterPics)
-
-            val tuples = parseJsTuples(block)
-            val pages = mutableListOf<PageItem>()
-            tuples.forEachIndexed { idx, g ->
-                if (g.size < 3) return@forEachIndexed
-                val server = g[0]
-                val prefix = g[1]
-                val path = g[2]
-                val altNonVip = g.getOrNull(5).orEmpty().trim()
-                if (path.isBlank() && altNonVip.isBlank()) return@forEachIndexed
-
-                fun normalizeUrl(raw: String): String {
-                    var u = raw.trim()
-                    if (u.isBlank()) return ""
-                    if (!u.contains("://")) {
-                        u = when {
-                            u.startsWith("//") -> "https:$u"
-                            u.startsWith("/") -> "$pageOrigin$u"
-                            else -> "https://$u"
-                        }
-                    }
-                    return u.replace("//resh", "//h")
-                }
-
-                // Follow official rm_h.readerInit formula: l = g[0] + g[2] (with optional g[1] only if legacy path prefix)
-                val baseCombined = when {
-                    path.startsWith("http://") || path.startsWith("https://") -> path
-                    prefix.isBlank() && path.startsWith("/static/") -> "$pageOrigin$path"
-                    prefix.isNotBlank() && !prefix.endsWith("/manga/") && !path.startsWith(prefix) ->
-                        "${server.trimEnd('/')}/${prefix.trim('/')}/${path.trimStart('/')}"
-                    else -> "${server.trimEnd('/')}/${path.trimStart('/')}"
-                }
-
-                val signedMain = normalizeUrl(baseCombined)
-                val signedAltNonVip = if (altNonVip.startsWith("http://") || altNonVip.startsWith("https://") || altNonVip.startsWith("//")) {
-                    normalizeUrl(altNonVip)
-                } else {
-                    ""
-                }
-
-                val preferredSigned = if (signedAltNonVip.isNotBlank()) signedAltNonVip else signedMain
-                if (preferredSigned.isBlank()) return@forEachIndexed
-
-                // one-way.work returns HTTP 300 stub if query params (?t=...&h=...) are sent; stripping query returns HTTP 200!
-                val primaryUrl = if (preferredSigned.contains("one-way.work", ignoreCase = true)) {
-                    preferredSigned.substringBefore("?")
-                } else {
-                    preferredSigned
-                }
-
-                // Build comprehensive fallback URLs (matching official rm_h.reader.reloadWrongPicture):
-                // 1) query-stripped & signed variants of primary
-                // 2) non-VIP / main alternate URL
-                // 3) every backup CDN server from rm_h.servers (both query-stripped and signed)
-                val fallbacks = linkedSetOf<String>()
-                fun addCandidate(u: String) {
-                    val clean = u.trim()
-                    if (clean.startsWith("http") && clean != primaryUrl) {
-                        fallbacks.add(clean)
-                    }
-                }
-
-                addCandidate(preferredSigned.substringBefore("?"))
-                addCandidate(preferredSigned)
-                if (signedMain.isNotBlank() && signedMain != preferredSigned) {
-                    addCandidate(signedMain.substringBefore("?"))
-                    addCandidate(signedMain)
-                }
-                if (primaryUrl.contains("://res")) {
-                    addCandidate(primaryUrl.replace("://res", "://"))
-                }
-
-                // Swap origin across all backup servers in rm_h.servers (just like reloadWrongPicture!)
-                val relPathStart = signedMain.indexOf('/', startIndex = 10)
-                if (relPathStart > 0 && backupServers.isNotEmpty()) {
-                    val relPathWithQuery = signedMain.substring(relPathStart + 1)
-                    val relPathNoQuery = relPathWithQuery.substringBefore("?")
-                    for (srv in backupServers) {
-                        val srvBase = srv.trimEnd('/')
-                        if (srvBase.contains("one-way.work", ignoreCase = true)) {
-                            addCandidate("$srvBase/$relPathNoQuery")
-                            addCandidate("$srvBase/$relPathWithQuery")
-                        } else {
-                            addCandidate("$srvBase/$relPathWithQuery")
-                            addCandidate("$srvBase/$relPathNoQuery")
-                        }
-                    }
-                }
-
-                pages.add(
-                    PageItem(
-                        index = idx,
-                        imageUrl = primaryUrl,
-                        referer = "$pageOrigin/",
-                        fallbackUrls = fallbacks.take(8)
-                    )
-                )
-            }
+            val pages = buildPagesFromBlock(block, backupServers, pageOrigin)
             if (pages.isNotEmpty()) return pages
             if (attempt < 2) {
                 delay(700L)
@@ -751,6 +659,166 @@ class GroupLeSource(
         }
 
         throw lastAuthError ?: lastError ?: IOException("Не удалось загрузить страницы главы на ${info.name}.")
+    }
+
+    internal fun buildPagesFromBlock(
+        block: String,
+        backupServers: List<String>,
+        pageOrigin: String
+    ): List<PageItem> {
+        val tuples = parseJsTuples(block)
+        val pages = mutableListOf<PageItem>()
+
+        fun encodeUnsafePathChars(url: String): String {
+            val qIdx = url.indexOf('?')
+            val pathPart = if (qIdx >= 0) url.substring(0, qIdx) else url
+            val queryPart = if (qIdx >= 0) url.substring(qIdx) else ""
+            val encodedPath = pathPart
+                .replace(" ", "%20")
+                .replace("#", "%23")
+            return encodedPath + queryPart
+        }
+
+        fun joinParts(a: String, b: String): String {
+            if (a.isBlank()) return b
+            if (b.isBlank()) return a
+            return "${a.trimEnd('/')}/${b.trimStart('/')}"
+        }
+
+        fun normalizeRawUrl(raw: String): String {
+            var u = raw.trim()
+            if (u.isBlank()) return ""
+            if (!u.contains("://")) {
+                u = when {
+                    u.startsWith("//") -> "https:$u"
+                    u.startsWith("/") -> "$pageOrigin$u"
+                    else -> "https://$u"
+                }
+            }
+            return encodeUnsafePathChars(u)
+        }
+
+        tuples.forEachIndexed { idx, g ->
+            if (g.size < 3) return@forEachIndexed
+            val host = g[0].trim()
+            val middle = g[1].trim()
+            val end = g[2].trim()
+            val altNonVip = g.getOrNull(5).orEmpty().trim()
+            if (end.isBlank() && altNonVip.isBlank()) return@forEachIndexed
+
+            // Follow Keiyoushi GroupLe & official rm_h.readerInit formula:
+            // - middle blank + /static/ -> pageOrigin + end
+            // - middle endsWith("/manga/") -> host + end
+            // - middle starts with protocol/scheme (http://, https://, //) -> middle + host + end
+            // - host starts with protocol/scheme -> host + (optional middle) + end
+            val rawCombined = when {
+                end.startsWith("http://") || end.startsWith("https://") -> end
+                middle.isBlank() && end.startsWith("/static/") -> "$pageOrigin$end"
+                middle.endsWith("/manga/") -> joinParts(host, end)
+                middle.startsWith("http://") || middle.startsWith("https://") || middle.startsWith("//") ->
+                    middle + host + end
+                host.startsWith("http://") || host.startsWith("https://") || host.startsWith("//") ->
+                    if (middle.isBlank() || end.startsWith(middle)) joinParts(host, end)
+                    else joinParts(joinParts(host, middle), end)
+                else -> middle + host + end
+            }
+
+            val rawNormalizedMain = normalizeRawUrl(rawCombined)
+            val signedMain = rawNormalizedMain.replace("//resh", "//h")
+            val signedAltNonVip = if (
+                altNonVip.startsWith("http://") || altNonVip.startsWith("https://") || altNonVip.startsWith("//")
+            ) {
+                normalizeRawUrl(altNonVip).replace("//resh", "//h")
+            } else {
+                ""
+            }
+
+            val baseSigned = signedMain.ifBlank { signedAltNonVip }
+            if (baseSigned.isBlank()) return@forEachIndexed
+
+            // one-way.work often returns a 77-byte HTTP 300 stub with query params; query-stripped is primary, signed is immediate fallback
+            val primaryUrl = if (baseSigned.contains("one-way.work", ignoreCase = true)) {
+                baseSigned.substringBefore("?")
+            } else {
+                baseSigned
+            }
+
+            val fallbacks = linkedSetOf<String>()
+            fun addCandidate(u: String) {
+                val clean = u.trim()
+                if (clean.startsWith("http") && clean != primaryUrl) {
+                    fallbacks.add(clean)
+                }
+            }
+
+            // 1. Signed / query-stripped / original //resh variants of primary
+            addCandidate(baseSigned)
+            addCandidate(baseSigned.substringBefore("?"))
+            if (rawNormalizedMain != signedMain) {
+                addCandidate(rawNormalizedMain.substringBefore("?"))
+                addCandidate(rawNormalizedMain)
+            }
+            if (primaryUrl.contains("://res")) {
+                addCandidate(primaryUrl.replace("://res", "://"))
+            }
+
+            // 2. Non-VIP / alternate 6th tuple URL (kept as fallback so primary never breaks on stale g[5])
+            if (signedAltNonVip.isNotBlank() && signedAltNonVip != baseSigned) {
+                if (signedAltNonVip.contains("one-way.work", ignoreCase = true)) {
+                    addCandidate(signedAltNonVip.substringBefore("?"))
+                    addCandidate(signedAltNonVip)
+                } else {
+                    addCandidate(signedAltNonVip)
+                    addCandidate(signedAltNonVip.substringBefore("?"))
+                }
+            }
+
+            // 3. Swap origin across all backup servers in rm_h.servers (matching official reloadWrongPicture)
+            val relPathStart = baseSigned.indexOf('/', startIndex = 10)
+            if (relPathStart > 0 && backupServers.isNotEmpty()) {
+                val relPathWithQuery = baseSigned.substring(relPathStart + 1)
+                val relPathNoQuery = relPathWithQuery.substringBefore("?")
+                for (srv in backupServers) {
+                    val srvBase = srv.trimEnd('/')
+                    if (srvBase.contains("one-way.work", ignoreCase = true)) {
+                        addCandidate("$srvBase/$relPathNoQuery")
+                        addCandidate("$srvBase/$relPathWithQuery")
+                    } else {
+                        addCandidate("$srvBase/$relPathWithQuery")
+                        addCandidate("$srvBase/$relPathNoQuery")
+                    }
+                }
+            }
+
+            pages.add(
+                PageItem(
+                    index = idx,
+                    imageUrl = primaryUrl,
+                    referer = "$pageOrigin/",
+                    fallbackUrls = fallbacks.take(12)
+                )
+            )
+        }
+        return pages
+    }
+
+    /**
+     * Finds the opening '[' of the nested pics array `[[...]]` starting from `fromIdx`,
+     * tolerating whitespace/newlines between the outer '[' and inner '['.
+     */
+    private fun findNestedArrayStart(src: String, fromIdx: Int): Int {
+        var i = fromIdx.coerceAtLeast(0)
+        while (i < src.length) {
+            if (src[i] == '[') {
+                var j = i + 1
+                while (j < src.length && src[j].isWhitespace()) j++
+                if (j < src.length && src[j] == '[') {
+                    return i
+                }
+            }
+            i++
+        }
+        return -1
     }
 
     /**
@@ -837,15 +905,25 @@ class GroupLeSource(
         return result
     }
 
-    private fun extractReaderServers(afterPicsJs: String): List<String> {
+    internal fun extractReaderServers(afterPicsJs: String): List<String> {
         val callEnd = afterPicsJs.indexOf(");").takeIf { it > 0 } ?: afterPicsJs.length
         val slice = afterPicsJs.substring(0, callEnd)
-        return Regex("""["']path["']\s*:\s*["'](https?://[^"']+)["']""")
-            .findAll(slice)
-            .map { it.groupValues[1].trim() }
-            .filter { it.startsWith("http") }
-            .distinct()
-            .toList()
+        val found = linkedSetOf<String>()
+        // Match both quoted ("path":"...", 'path':'...') and unquoted JS object keys (path:"...")
+        val pathRegex = Regex("""(?:["']?path["']?)\s*:\s*["']((?:https?:)?//[^"']+)["']""")
+        pathRegex.findAll(slice).forEach { m ->
+            var u = m.groupValues[1].trim()
+            if (u.startsWith("//")) u = "https:$u"
+            if (u.startsWith("http")) found.add(u.replace("//resh", "//h"))
+        }
+        // Also capture bare CDN mirror strings if passed as a plain string array
+        val bareCdnRegex = Regex("""["']((?:https?:)?//[^"']*(?:one-way\.work|rmr\.rocks|mread\.ru|grouple\.co|zazaza\.me)[^"']*)["']""")
+        bareCdnRegex.findAll(slice).forEach { m ->
+            var u = m.groupValues[1].trim()
+            if (u.startsWith("//")) u = "https:$u"
+            if (u.startsWith("http")) found.add(u.replace("//resh", "//h"))
+        }
+        return found.toList()
     }
 
     override suspend fun getChapterText(chapter: ChapterItem): List<String> {

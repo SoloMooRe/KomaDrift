@@ -321,8 +321,6 @@ fun WebLoginScreen(
                             token.length > 20 || domLoggedIn || cookieMap.keys.any { k ->
                                 k.contains("session", ignoreCase = true) || k.contains("token", ignoreCase = true)
                             }
-                        "comx" ->
-                            domLoggedIn || (!currentUrl.contains("/_c?") && cookieMap.isNotEmpty())
                         "mangadex" ->
                             token.length > 20 || cookieMap.keys.any { k ->
                                 k.contains("KEYCLOAK_IDENTITY", ignoreCase = true) ||

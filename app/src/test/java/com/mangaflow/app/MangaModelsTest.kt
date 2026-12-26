@@ -4,6 +4,9 @@ import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaLanguage
+import com.mangaflow.app.data.model.SourceInfo
+import com.mangaflow.app.data.network.ImageValidation
+import com.mangaflow.app.data.source.GroupLeSource
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
 import okhttp3.OkHttpClient
@@ -52,6 +55,7 @@ class MangaModelsTest {
         assertTrue("seimanga" in ruManga)
         assertTrue("selfmanga" in ruManga)
         assertTrue("mintmanga" in ruManga)
+        assertTrue("comx" !in allIds)
         assertTrue("ranobelib" !in ruManga)
 
         val ruRanobe = registry.getActiveSources(allIds, MangaLanguage.RU, ContentType.RANOBE).map { it.info.id }
@@ -119,5 +123,55 @@ class MangaModelsTest {
         )
         val sortedPerVol = ChapterItem.sortAscending(perVol)
         assertEquals(listOf("v1c1", "v1c2", "v2c1"), sortedPerVol.map { it.id })
+    }
+
+    @Test
+    fun groupLePageParsingHandlesAllTupleFormatsServersAndValidation() {
+        val src = GroupLeSource(
+            client = OkHttpClient(),
+            mirrors = listOf("https://a.zazaza.me"),
+            info = SourceInfo(
+                id = "readmanga",
+                name = "ReadManga",
+                baseUrl = "https://a.zazaza.me",
+                loginUrl = "https://a.zazaza.me/internal/auth",
+                languages = setOf(MangaLanguage.RU),
+                contentType = ContentType.MANGA
+            )
+        )
+        val block = """
+            [
+              ['https://h1.one-way.work/', '', 'auto/12/34/01.jpg?t=123', 1000, 1400, 'https://stale.rmr.rocks/alt.jpg'],
+              ['auto/12/34/', 'https://h2.one-way.work/', '02.jpg', 1000, 1400],
+              ['https://resh3.one-way.work/', 'https://old.example/manga/', 'auto/12/34/page #3.png?t=9', 1000, 1400]
+            ]
+        """.trimIndent()
+        val afterPics = """, false, [{path:"https://h4.one-way.work/", res:true}, {'path':'https://m2.rmr.rocks/'}]);"""
+        val servers = src.extractReaderServers(afterPics)
+        assertTrue("https://h4.one-way.work/" in servers)
+        assertTrue("https://m2.rmr.rocks/" in servers)
+
+        val pages = src.buildPagesFromBlock(block, servers, "https://a.zazaza.me")
+        assertEquals(3, pages.size)
+        // Primary comes from g[0]+g[2], NOT overridden by g[5]
+        assertEquals("https://h1.one-way.work/auto/12/34/01.jpg", pages[0].imageUrl)
+        assertTrue("https://stale.rmr.rocks/alt.jpg" in pages[0].fallbackUrls)
+        assertTrue(pages[0].fallbackUrls.any { it.startsWith("https://h4.one-way.work/") })
+        // middle + host + end format
+        assertEquals("https://h2.one-way.work/auto/12/34/02.jpg", pages[1].imageUrl)
+        // /manga/ prefix + //resh -> //h + space/# encoding
+        assertEquals("https://h3.one-way.work/auto/12/34/page%20%233.png", pages[2].imageUrl)
+
+        // Image magic validation rejects HTML/stubs and accepts real JPEG/PNG
+        val htmlStub = "<!DOCTYPE html><html><body>Error 404</body></html>".repeat(3).toByteArray()
+        assertFalse(ImageValidation.isValidImageBytes(htmlStub))
+        val jpegBytes = ByteArray(128).apply {
+            this[0] = 0xFF.toByte(); this[1] = 0xD8.toByte(); this[2] = 0xFF.toByte()
+        }
+        assertTrue(ImageValidation.isValidImageBytes(jpegBytes))
+        val pngBytes = ByteArray(128).apply {
+            this[0] = 0x89.toByte(); this[1] = 0x50; this[2] = 0x4E; this[3] = 0x47
+        }
+        assertTrue(ImageValidation.isValidImageBytes(pngBytes))
     }
 }
