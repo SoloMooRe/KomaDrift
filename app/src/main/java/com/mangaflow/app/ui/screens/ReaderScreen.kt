@@ -3,7 +3,13 @@ package com.mangaflow.app.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Color as AndroidColor
+import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -19,6 +25,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -95,9 +102,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -133,7 +142,9 @@ import com.mangaflow.app.ui.components.SmallBadge
 import com.mangaflow.app.ui.components.WebBrowserOverlay
 import com.mangaflow.app.ui.theme.LocalSystemBarSafeInsets
 import com.mangaflow.app.ui.theme.MintSuccess
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -1868,23 +1879,54 @@ private fun ReaderPageImage(
     val context = LocalContext.current
     var retryNonce by remember(page, chapterKey) { mutableIntStateOf(0) }
     var imageFailed by remember(page, chapterKey) { mutableStateOf(false) }
+    var lastErrorDetail by remember(page, chapterKey) { mutableStateOf<String?>(null) }
     val cacheVersion by (frameCacheManager?.cacheVersion?.collectAsState() ?: remember { mutableStateOf(0L) })
 
-    val cachedFrameFile = remember(page, chapterKey, retryNonce, if (imageFailed) cacheVersion else 0L) {
-        if (page.localPath.isNullOrBlank() && chapterKey.isNotBlank()) {
-            frameCacheManager?.getCachedPageFile(chapterKey, page.index)
-        } else {
-            null
+    val localFile = remember(page, chapterKey, retryNonce, cacheVersion) {
+        when {
+            !page.localPath.isNullOrBlank() -> File(page.localPath).takeIf { it.exists() && it.length() > 0L }
+            chapterKey.isNotBlank() -> frameCacheManager?.getCachedPageFile(chapterKey, page.index)
+            else -> null
         }
     }
-    val request = remember(page, cachedFrameFile, retryNonce) {
-        val dataSource: Any = when {
-            !page.localPath.isNullOrBlank() -> File(page.localPath)
-            cachedFrameFile != null && cachedFrameFile.exists() -> cachedFrameFile
-            else -> page.imageUrl
+
+    // Detect ultra-tall webtoon strips (e.g. Solo Leveling 800x12000px) that exceed Android GL_MAX_TEXTURE_SIZE (4096px)
+    var tallTiles by remember(localFile?.absolutePath, fillHeight) { mutableStateOf<List<ImageBitmap>?>(null) }
+    var tallDecodeAttempted by remember(localFile?.absolutePath, fillHeight) { mutableStateOf(false) }
+
+    LaunchedEffect(localFile?.absolutePath, fillHeight) {
+        if (fillHeight || localFile == null) {
+            tallTiles = null
+            tallDecodeAttempted = false
+            return@LaunchedEffect
         }
+        val decoded = withContext(Dispatchers.IO) {
+            decodeTallStripTilesIfNeeded(localFile)
+        }
+        tallTiles = decoded
+        tallDecodeAttempted = true
+    }
+
+    if (!fillHeight && tallTiles != null && tallTiles!!.isNotEmpty()) {
+        Column(modifier = modifier.fillMaxWidth()) {
+            tallTiles!!.forEachIndexed { idx, tile ->
+                Image(
+                    bitmap = tile,
+                    contentDescription = if (idx == 0) "Страница ${page.index + 1}" else null,
+                    contentScale = ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        return
+    }
+
+    val request = remember(page, localFile, retryNonce, fillHeight) {
+        val dataSource: Any = localFile ?: page.imageUrl
         val builder = ImageRequest.Builder(context)
             .data(dataSource)
+            .allowHardware(fillHeight) // Disable hardware bitmaps in vertical webtoon mode so tall strips never fail GPU upload
             .crossfade(false)
         if (retryNonce > 0) {
             builder.memoryCachePolicy(coil.request.CachePolicy.DISABLED)
@@ -1905,8 +1947,17 @@ private fun ReaderPageImage(
         contentDescription = "Страница ${page.index + 1}",
         contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
         colorFilter = colorFilter,
-        onSuccess = { imageFailed = false },
-        onError = { imageFailed = true },
+        onSuccess = {
+            imageFailed = false
+            lastErrorDetail = null
+        },
+        onError = { state ->
+            imageFailed = true
+            val t = state.result.throwable
+            val host = runCatching { Uri.parse(page.imageUrl).host }.getOrNull().orEmpty()
+            val rawMsg = (t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName).take(75)
+            lastErrorDetail = if (host.isNotBlank()) "$rawMsg • $host" else rawMsg
+        },
         modifier = modifier,
         loading = {
             Box(
@@ -1922,7 +1973,7 @@ private fun ReaderPageImage(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
+                    .height(210.dp)
                     .padding(16.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
@@ -1931,16 +1982,32 @@ private fun ReaderPageImage(
                     )
                     .clickable {
                         imageFailed = false
+                        lastErrorDetail = null
                         retryNonce++
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                ) {
                     Text(
                         text = "Не удалось загрузить стр. ${page.index + 1}",
                         color = Color.LightGray,
-                        fontSize = 13.sp
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
                     )
+                    if (!lastErrorDetail.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = lastErrorDetail!!,
+                            color = Color.Gray,
+                            fontSize = 10.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Нажмите, чтобы повторить",
@@ -1952,4 +2019,57 @@ private fun ReaderPageImage(
             }
         }
     )
+}
+
+/**
+ * Splits ultra-tall webtoon images (height > 3600px) into <= 2048px vertical tiles using
+ * BitmapRegionDecoder so they render crisply without exceeding Android's GPU texture limit.
+ * Returns null for normal-height images or formats unsupported by BitmapRegionDecoder.
+ */
+@Suppress("DEPRECATION")
+private fun decodeTallStripTilesIfNeeded(file: File): List<ImageBitmap>? {
+    if (!file.exists() || file.length() < 64L) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 3600) return null
+
+    var sampleSize = 1
+    while (w / sampleSize > 2048) {
+        sampleSize *= 2
+    }
+
+    val decoder = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            BitmapRegionDecoder.newInstance(file.absolutePath)
+        } else {
+            BitmapRegionDecoder.newInstance(file.absolutePath, false)
+        }
+    } catch (_: Throwable) {
+        null
+    } ?: return null
+
+    return try {
+        val tiles = mutableListOf<ImageBitmap>()
+        val tileStep = 2048 * sampleSize
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        var top = 0
+        while (top < h) {
+            val bottom = minOf(top + tileStep, h)
+            val bmp = decoder.decodeRegion(Rect(0, top, w, bottom), opts)
+            if (bmp != null) {
+                tiles.add(bmp.asImageBitmap())
+            }
+            top = bottom
+        }
+        tiles.takeIf { it.isNotEmpty() }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { decoder.recycle() }
+    }
 }

@@ -151,12 +151,17 @@ class MangaModelsTest {
         assertTrue("https://h4.one-way.work/" in servers)
         assertTrue("https://m2.rmr.rocks/" in servers)
 
-        val pages = src.buildPagesFromBlock(block, servers, "https://a.zazaza.me")
+        val pages = src.buildPagesFromBlock(block, servers, "https://a.zazaza.me", isUserVip = false)
         assertEquals(3, pages.size)
-        // Primary comes from g[0]+g[2], NOT overridden by g[5]
-        assertEquals("https://h1.one-way.work/auto/12/34/01.jpg", pages[0].imageUrl)
-        assertTrue("https://stale.rmr.rocks/alt.jpg" in pages[0].fallbackUrls)
+        // Official application_reader.js uses g[5] when !current_user_vip, with g[0]+g[2] as immediate fallback
+        assertEquals("https://stale.rmr.rocks/alt.jpg", pages[0].imageUrl)
+        assertTrue("https://h1.one-way.work/auto/12/34/01.jpg" in pages[0].fallbackUrls)
         assertTrue(pages[0].fallbackUrls.any { it.startsWith("https://h4.one-way.work/") })
+
+        // VIP mode uses g[0]+g[2] as primary and g[5] as fallback
+        val vipPages = src.buildPagesFromBlock(block, servers, "https://a.zazaza.me", isUserVip = true)
+        assertEquals("https://h1.one-way.work/auto/12/34/01.jpg", vipPages[0].imageUrl)
+        assertTrue("https://stale.rmr.rocks/alt.jpg" in vipPages[0].fallbackUrls)
         // middle + host + end format
         assertEquals("https://h2.one-way.work/auto/12/34/02.jpg", pages[1].imageUrl)
         // /manga/ prefix + //resh -> //h + space/# encoding

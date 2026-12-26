@@ -649,9 +649,11 @@ class GroupLeSource(
             }
 
             // Parse backup image CDN servers from 4th arg of rm_h.readerInit(chapterInfo, pics, isWeb, servers, ...)
+            val isUserVip = html.contains("current_user_vip = true", ignoreCase = true) ||
+                html.contains("current_user_vip=true", ignoreCase = true)
             val afterPics = readerScript.substring(arrEnd + 1, minOf(readerScript.length, arrEnd + 4000))
             val backupServers = extractReaderServers(afterPics)
-            val pages = buildPagesFromBlock(block, backupServers, pageOrigin)
+            val pages = buildPagesFromBlock(block, backupServers, pageOrigin, isUserVip = isUserVip)
             if (pages.isNotEmpty()) return pages
             if (attempt < 2) {
                 delay(700L)
@@ -664,7 +666,8 @@ class GroupLeSource(
     internal fun buildPagesFromBlock(
         block: String,
         backupServers: List<String>,
-        pageOrigin: String
+        pageOrigin: String,
+        isUserVip: Boolean = false
     ): List<PageItem> {
         val tuples = parseJsTuples(block)
         val pages = mutableListOf<PageItem>()
@@ -733,10 +736,18 @@ class GroupLeSource(
                 ""
             }
 
-            val baseSigned = signedMain.ifBlank { signedAltNonVip }
+            // Match official application_reader.js:
+            //   l = g[0] + g[2]; if (g[5] && !window.current_user_vip) l = g[5];
+            // Keep the other one as immediate fallback so both VIP and non-VIP URLs are covered!
+            val baseSigned = if (!isUserVip && signedAltNonVip.isNotBlank()) {
+                signedAltNonVip
+            } else {
+                signedMain.ifBlank { signedAltNonVip }
+            }
+            val secondarySigned = if (baseSigned == signedAltNonVip) signedMain else signedAltNonVip
             if (baseSigned.isBlank()) return@forEachIndexed
 
-            // one-way.work often returns a 77-byte HTTP 300 stub with query params; query-stripped is primary, signed is immediate fallback
+            // Match official preparePicUrl: strip '?' on one-way.work, keep signed as immediate fallback
             val primaryUrl = if (baseSigned.contains("one-way.work", ignoreCase = true)) {
                 baseSigned.substringBefore("?")
             } else {
@@ -762,21 +773,22 @@ class GroupLeSource(
                 addCandidate(primaryUrl.replace("://res", "://"))
             }
 
-            // 2. Non-VIP / alternate 6th tuple URL (kept as fallback so primary never breaks on stale g[5])
-            if (signedAltNonVip.isNotBlank() && signedAltNonVip != baseSigned) {
-                if (signedAltNonVip.contains("one-way.work", ignoreCase = true)) {
-                    addCandidate(signedAltNonVip.substringBefore("?"))
-                    addCandidate(signedAltNonVip)
+            // 2. Alternate URL (g[0]+g[2] if g[5] was primary, or g[5] if g[0]+g[2] was primary)
+            if (secondarySigned.isNotBlank() && secondarySigned != baseSigned) {
+                if (secondarySigned.contains("one-way.work", ignoreCase = true)) {
+                    addCandidate(secondarySigned.substringBefore("?"))
+                    addCandidate(secondarySigned)
                 } else {
-                    addCandidate(signedAltNonVip)
-                    addCandidate(signedAltNonVip.substringBefore("?"))
+                    addCandidate(secondarySigned)
+                    addCandidate(secondarySigned.substringBefore("?"))
                 }
             }
 
             // 3. Swap origin across all backup servers in rm_h.servers (matching official reloadWrongPicture)
-            val relPathStart = baseSigned.indexOf('/', startIndex = 10)
+            val pathSourceForMirrors = signedMain.ifBlank { baseSigned }
+            val relPathStart = pathSourceForMirrors.indexOf('/', startIndex = 10)
             if (relPathStart > 0 && backupServers.isNotEmpty()) {
-                val relPathWithQuery = baseSigned.substring(relPathStart + 1)
+                val relPathWithQuery = pathSourceForMirrors.substring(relPathStart + 1)
                 val relPathNoQuery = relPathWithQuery.substringBefore("?")
                 for (srv in backupServers) {
                     val srvBase = srv.trimEnd('/')
