@@ -1,20 +1,24 @@
 package com.mangaflow.app.data.network
 
 import android.content.Context
+import android.net.Uri
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.mangaflow.app.data.local.AppPreferences
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 object NetworkConstants {
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     const val MANGADEX_USER_AGENT =
-        "KomaDrift/1.10.3 (Android; https://github.com/SoloMooRe/KomaDrift)"
+        "KomaDrift/1.11.2 (Android; https://github.com/SoloMooRe/KomaDrift)"
+    const val HEADER_FALLBACK_URLS = "X-KomaDrift-Fallbacks"
 }
 
 class NetworkModule(
@@ -27,7 +31,9 @@ class NetworkModule(
         val original = chain.request()
         val host = original.url.host.lowercase()
         val builder = original.newBuilder()
-            .header("User-Agent", NetworkConstants.USER_AGENT)
+        if (original.header("User-Agent") == null) {
+            builder.header("User-Agent", NetworkConstants.USER_AGENT)
+        }
 
         when {
             host.contains("cdnlibs.org") || host.contains("imglib.info") ||
@@ -82,8 +88,23 @@ class NetworkModule(
             host.contains("mangabuff.ru") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://mangabuff.ru/")
             }
-            host.contains("senkuro.me") || host.contains("senkuro.net") -> {
+            host.contains("senkuro.me") || host.contains("senkuro.net") ||
+                host.contains("senkuro.org") || host.contains("senkuro.com") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://senkuro.me/")
+                if (host.contains("api.senkuro") && original.header("Authorization") == null) {
+                    val savedToken = preferences.getBearerToken("senkuro")
+                    val cookieToken = if (savedToken.isBlank()) {
+                        val raw = cookieJar.getCookieValue("https://senkuro.me", "access_token")
+                            .ifBlank { cookieJar.getCookieValue("https://api.senkuro.me", "access_token") }
+                        runCatching { Uri.decode(raw) }.getOrDefault(raw).trim().trim('"')
+                    } else {
+                        ""
+                    }
+                    val token = savedToken.ifBlank { cookieToken }
+                    if (token.isNotBlank()) {
+                        builder.header("Authorization", "Bearer $token")
+                    }
+                }
             }
             host.contains("com-x.life") -> {
                 if (original.header("Referer") == null) builder.header("Referer", "https://com-x.life/")
@@ -105,8 +126,72 @@ class NetworkModule(
         chain.proceed(builder.build())
     }
 
+    /**
+     * Automatically recovers failed image requests (HTTP 300/403/404/5xx or transient network errors)
+     * by trying query-stripped variants and backup CDN mirrors supplied via HEADER_FALLBACK_URLS
+     * (used by ReadManga / GroupLe chapters so Reader, FrameCache, and Downloads all recover seamlessly).
+     */
+    private val imageFallbackInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val rawFallbacks = original.header(NetworkConstants.HEADER_FALLBACK_URLS)
+        val cleanPrimary = if (rawFallbacks != null) {
+            original.newBuilder().removeHeader(NetworkConstants.HEADER_FALLBACK_URLS).build()
+        } else {
+            original
+        }
+
+        val candidates = linkedSetOf<String>()
+        val primaryUrlStr = cleanPrimary.url.toString()
+        val host = cleanPrimary.url.host.lowercase()
+        val isGroupLeImgHost = host.contains("one-way.work") || host.contains("rmr.rocks") ||
+            host.contains("grouple.co") || host.contains("mread.ru") || host.contains("zazaza.me")
+
+        if (rawFallbacks != null) {
+            rawFallbacks.split("|").map { it.trim() }.filter { it.startsWith("http") && it != primaryUrlStr }
+                .forEach { candidates.add(it) }
+        }
+        if (isGroupLeImgHost && primaryUrlStr.contains("?")) {
+            val stripped = primaryUrlStr.substringBefore("?")
+            if (stripped != primaryUrlStr) candidates.add(stripped)
+        }
+
+        var lastResponse: Response? = null
+        var lastException: IOException? = null
+
+        try {
+            val resp = chain.proceed(cleanPrimary)
+            if (resp.isSuccessful) {
+                return@Interceptor resp
+            }
+            lastResponse = resp
+        } catch (e: IOException) {
+            lastException = e
+        }
+
+        if (candidates.isNotEmpty()) {
+            for (altUrl in candidates) {
+                lastResponse?.close()
+                lastResponse = null
+                try {
+                    val altReq = cleanPrimary.newBuilder().url(altUrl).build()
+                    val altResp = chain.proceed(altReq)
+                    if (altResp.isSuccessful) {
+                        return@Interceptor altResp
+                    }
+                    lastResponse = altResp
+                } catch (e: IOException) {
+                    lastException = e
+                }
+            }
+        }
+
+        lastResponse?.let { return@Interceptor it }
+        throw (lastException ?: IOException("Failed to load $primaryUrlStr"))
+    }
+
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .addInterceptor(imageFallbackInterceptor)
         .addInterceptor(headersInterceptor)
         .connectTimeout(14, TimeUnit.SECONDS)
         .readTimeout(22, TimeUnit.SECONDS)

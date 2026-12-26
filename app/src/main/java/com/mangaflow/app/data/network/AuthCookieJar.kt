@@ -71,6 +71,21 @@ class WebViewCookieJar : CookieJar {
         return !raw.isNullOrBlank()
     }
 
+    fun getCookieValue(url: String, cookieName: String): String {
+        val cm = safeCookieManager() ?: return ""
+        val raw = cm.getCookie(url) ?: return ""
+        for (part in raw.split(";")) {
+            val eq = part.indexOf('=')
+            if (eq > 0) {
+                val k = part.substring(0, eq).trim()
+                if (k.equals(cookieName, ignoreCase = true)) {
+                    return part.substring(eq + 1).trim()
+                }
+            }
+        }
+        return ""
+    }
+
     fun clearCookiesForDomains(domains: List<String>) {
         val cm = safeCookieManager() ?: return
         domains.forEach { domain ->

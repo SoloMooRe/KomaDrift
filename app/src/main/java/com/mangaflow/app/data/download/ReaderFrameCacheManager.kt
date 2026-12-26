@@ -5,6 +5,7 @@ import com.mangaflow.app.data.local.AppPreferences
 import com.mangaflow.app.data.model.ChapterContent
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.network.NetworkConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,6 +144,9 @@ class ReaderFrameCacheManager(
                 val reqBuilder = Request.Builder().url(page.imageUrl)
                 if (!page.referer.isNullOrBlank()) {
                     reqBuilder.header("Referer", page.referer)
+                }
+                if (page.fallbackUrls.isNotEmpty()) {
+                    reqBuilder.header(NetworkConstants.HEADER_FALLBACK_URLS, page.fallbackUrls.joinToString("|"))
                 }
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use

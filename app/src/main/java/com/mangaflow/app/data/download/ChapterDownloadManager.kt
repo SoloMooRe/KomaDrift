@@ -15,6 +15,7 @@ import com.mangaflow.app.data.model.DownloadTaskState
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaItem
 import com.mangaflow.app.data.model.PageItem
+import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.source.SourceRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -218,6 +219,9 @@ class ChapterDownloadManager(
                 val reqBuilder = Request.Builder().url(page.imageUrl)
                 if (!page.referer.isNullOrBlank()) {
                     reqBuilder.header("Referer", page.referer)
+                }
+                if (page.fallbackUrls.isNotEmpty()) {
+                    reqBuilder.header(NetworkConstants.HEADER_FALLBACK_URLS, page.fallbackUrls.joinToString("|"))
                 }
                 val request = reqBuilder.build()
                 var pageSuccess = false

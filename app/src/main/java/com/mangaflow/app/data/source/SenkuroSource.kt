@@ -81,6 +81,35 @@ class SenkuroSource(
         }
     }
 
+    private suspend fun executeWebGraphQl(
+        operationName: String,
+        query: String,
+        variables: Map<String, Any?>
+    ): com.google.gson.JsonObject = withContext(Dispatchers.IO) {
+        val payload = mapOf(
+            "operationName" to operationName,
+            "query" to query,
+            "variables" to variables
+        )
+        val reqBody = gson.toJson(payload).toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+            .header("Origin", "https://senkuro.me")
+            .header("Referer", "https://senkuro.me/")
+            .post(reqBody)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException("Senkuro Web HTTP ${resp.code}")
+            }
+            val root = JsonParser.parseString(raw).asJsonObject
+            root.obj("data") ?: throw IOException("Senkuro: пустой ответ веб-API")
+        }
+    }
+
     private suspend fun ensureLabelMap(): Map<String, String> {
         cachedLabelSlugByRuName?.let { return it }
         return try {
@@ -278,6 +307,7 @@ class SenkuroSource(
             val chObj = chEl.asJsonObject
             val chId = chObj.str("id")
             if (chId.isBlank()) return@forEach
+            val chSlug = chObj.str("slug")
             val vol = chObj.str("volume")
             val num = chObj.str("number")
             val name = chObj.str("name")
@@ -299,7 +329,7 @@ class SenkuroSource(
                     contentType = ContentType.MANGA,
                     scanlator = teamNames,
                     date = date,
-                    extraRef = "$mangaId,,$chId"
+                    extraRef = "$mangaId,,$chId,,$chSlug"
                 )
             )
         }
@@ -339,15 +369,58 @@ class SenkuroSource(
         val parts = chapter.extraRef.split(",,")
         val mangaId = parts.getOrNull(0).orEmpty().ifBlank { chapter.mangaId.substringBefore(",,") }
         val chapterId = parts.getOrNull(1).orEmpty().ifBlank { chapter.id }
+        val chapterSlug = parts.getOrNull(2).orEmpty().ifBlank {
+            // Decode Senkuro base64 chapter ID "MANGA_CHAPTER:<numeric_slug>" if slug wasn't stored
+            runCatching {
+                val decoded = String(android.util.Base64.decode(chapterId, android.util.Base64.DEFAULT))
+                decoded.substringAfter(":", "")
+            }.getOrDefault("")
+        }
+
+        // 1. Try Senkuro official web GraphQL query first when slug is available (uses user's Bearer access_token
+        //    and returns full pages including 18+ / auth-gated titles without Tachiyomi banner pages)
+        if (chapterSlug.isNotBlank()) {
+            try {
+                val webData = executeWebGraphQl(
+                    "fetchMangaChapter",
+                    WEB_CHAPTER_PAGES_QUERY,
+                    mapOf("slug" to chapterSlug)
+                )
+                val webPages = webData.obj("mangaChapter")?.getAsJsonArray("pages")
+                if (webPages != null && webPages.size() > 0) {
+                    val parsed = webPages.mapNotNull { el ->
+                        val pObj = el.asJsonObject
+                        val url = pObj.obj("image")?.obj("original")?.str("url").orEmpty()
+                        if (url.isBlank()) return@mapNotNull null
+                        val num = pObj.get("number")?.takeIf { !it.isJsonNull }?.asInt ?: Int.MAX_VALUE
+                        num to url
+                    }.sortedBy { it.first }
+                        .mapIndexed { idx, (_, url) ->
+                            PageItem(
+                                index = idx,
+                                imageUrl = url,
+                                referer = "https://senkuro.me/"
+                            )
+                        }
+                    if (parsed.isNotEmpty()) return parsed
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        // 2. Fallback to Tachiyomi GraphQL endpoint (now also carries Authorization: Bearer if logged in)
         val data = executeGraphQl(
             "fetchTachiyomiChapterPages",
             PAGES_QUERY,
             mapOf("mangaId" to mangaId, "chapterId" to chapterId)
         )
         val pages = data.obj("mangaTachiyomiChapterPages")?.getAsJsonArray("pages") ?: return emptyList()
-        return pages.mapIndexedNotNull { idx, el ->
-            val url = el.asJsonObject.str("url")
-            if (url.isBlank()) return@mapIndexedNotNull null
+        val rawUrls = pages.mapNotNull { el ->
+            el.asJsonObject.str("url").takeIf { it.isNotBlank() }
+        }
+        val filtered = rawUrls.filterNot { it.contains("/system/tachiyomi-op.", ignoreCase = true) }
+            .ifEmpty { rawUrls }
+        return filtered.mapIndexed { idx, url ->
             PageItem(index = idx, imageUrl = url, referer = "https://senkuro.me/")
         }
     }
@@ -427,6 +500,20 @@ query fetchTachiyomiChapters(${'$'}mangaId: ID!) {
 query fetchTachiyomiChapterPages(${'$'}mangaId: ID!, ${'$'}chapterId: ID!) {
   mangaTachiyomiChapterPages(mangaId: ${'$'}mangaId, chapterId: ${'$'}chapterId) {
     pages { url }
+  }
+}
+"""
+        private const val WEB_CHAPTER_PAGES_QUERY = """
+query fetchMangaChapter(${'$'}slug: String!) {
+  mangaChapter(slug: ${'$'}slug) {
+    id
+    pages {
+      id
+      number
+      image {
+        original { url }
+      }
+    }
   }
 }
 """

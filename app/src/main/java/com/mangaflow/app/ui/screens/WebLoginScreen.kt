@@ -244,6 +244,16 @@ fun WebLoginScreen(
                     }
                     val normalizedCookieMap = cookieMap.entries.associate { (k, v) -> k.lowercase() to v }
 
+                    // Extract Senkuro access_token cookie (used as Authorization: Bearer on api.senkuro.me)
+                    if (sourceId == "senkuro" && token.isBlank()) {
+                        val rawSenkuro = normalizedCookieMap["access_token"]
+                            ?: normalizedCookieMap["token"]
+                        if (!rawSenkuro.isNullOrBlank()) {
+                            val clean = safeDecode(rawSenkuro).trim().trim('"')
+                            if (clean.length > 10) token = clean
+                        }
+                    }
+
                     // Extract ReManga auth:token / auth:server-token and auth:user / auth:server-user cookies
                     if (sourceId == "remanga") {
                         val remangaTokenKeys = listOf("auth:token", "auth:server-token", "token", "access_token")

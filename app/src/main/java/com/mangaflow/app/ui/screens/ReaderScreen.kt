@@ -123,6 +123,7 @@ import com.mangaflow.app.data.model.ImageServerOption
 import com.mangaflow.app.data.model.NovelTheme
 import com.mangaflow.app.data.model.PageItem
 import com.mangaflow.app.data.model.ReaderMode
+import com.mangaflow.app.data.network.NetworkConstants
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.ui.components.CompactChip
 import com.mangaflow.app.ui.components.SmallBadge
@@ -1799,6 +1800,9 @@ private fun ReaderPageImage(
             .crossfade(false)
         if (!page.referer.isNullOrBlank() && dataSource is String) {
             builder.addHeader("Referer", page.referer)
+        }
+        if (page.fallbackUrls.isNotEmpty() && dataSource is String) {
+            builder.addHeader(NetworkConstants.HEADER_FALLBACK_URLS, page.fallbackUrls.joinToString("|"))
         }
         builder.build()
     }

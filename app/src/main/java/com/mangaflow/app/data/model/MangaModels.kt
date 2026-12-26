@@ -278,7 +278,8 @@ data class PageItem(
     val index: Int,
     val imageUrl: String,
     val localPath: String? = null,
-    val referer: String? = null
+    val referer: String? = null,
+    val fallbackUrls: List<String> = emptyList()
 )
 
 data class ImageServerOption(
