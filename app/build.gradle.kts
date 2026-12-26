@@ -13,12 +13,12 @@ val githubRepo: String = (
 
 val releaseVersionName: String = (
     System.getenv("RELEASE_VERSION_NAME")?.takeIf { it.isNotBlank() }
-        ?: "1.12.3"
+        ?: "1.12.4"
     ).removePrefix("v")
 
 val releaseVersionCode: Int = (
     System.getenv("RELEASE_VERSION_CODE")?.toIntOrNull()
-        ?: 27
+        ?: 28
     )
 
 android {

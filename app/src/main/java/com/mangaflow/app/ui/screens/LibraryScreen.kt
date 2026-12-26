@@ -112,7 +112,7 @@ fun LibraryScreen(
     repository: MangaRepository,
     onOpenManga: (String) -> Unit
 ) {
-    val rawLibraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val rawLibraryItems by repository.libraryItemsFlow.collectAsState()
     val allDownloads by repository.observeAllDownloads().collectAsState(initial = emptyList())
     val offlineOnlyMode by repository.preferences.offlineOnlyMode.collectAsState()
     val authStates by repository.preferences.authStates.collectAsState()

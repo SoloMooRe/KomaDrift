@@ -46,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,8 +61,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.SourceInfo
 import com.mangaflow.app.ui.theme.AmberWarn
@@ -227,51 +229,40 @@ fun MangaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val data: Any = if (coverPathOrUrl.isNotBlank() && !coverPathOrUrl.startsWith("http")) {
-        File(coverPathOrUrl)
-    } else {
-        coverPathOrUrl
+    val request = remember(context, coverPathOrUrl) {
+        val data: Any = if (coverPathOrUrl.isNotBlank() && !coverPathOrUrl.startsWith("http")) {
+            File(coverPathOrUrl)
+        } else {
+            coverPathOrUrl
+        }
+        ImageRequest.Builder(context)
+            .data(data)
+            .size(360, 520)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            .build()
     }
 
-    SubcomposeAsyncImage(
-        model = ImageRequest.Builder(context)
-            .data(data)
-            .crossfade(false)
-            .build(),
-        contentDescription = contentDescription,
-        contentScale = ContentScale.Crop,
-        modifier = modifier,
-        loading = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        },
-        error = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+    Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        if (coverPathOrUrl.isBlank()) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.size(24.dp)
+            )
+        } else {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

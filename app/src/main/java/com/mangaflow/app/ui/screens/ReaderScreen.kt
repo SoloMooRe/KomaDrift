@@ -237,17 +237,22 @@ fun ReaderScreen(
         }
     }
 
-    // Apply reader-only brightness (default 100%, restored to system on exit), OLED True Black window bg, status bar theme, AND true full-screen system bar hide/show!
-    DisposableEffect(readerBrightness, readerDarkTheme, readerTrueBlack, showReaderUi, openWebViewUrl, appDarkTheme, activity, view) {
+    // Never raise hardware brightness above system level (avoids blinding brightness spike on reader open).
+    // 100% = exact phone/auto brightness; <100% = smooth reader-only OLED dim overlay!
+    val readerDimAlpha = if (openWebViewUrl != null || readerBrightness >= 0.995f) {
+        0f
+    } else {
+        ((1f - readerBrightness.coerceIn(0.05f, 1f)) * 0.88f).coerceIn(0f, 0.85f)
+    }
+
+    DisposableEffect(readerDarkTheme, readerTrueBlack, showReaderUi, openWebViewUrl, appDarkTheme, activity, view) {
         val window = activity?.window
         if (window != null) {
             val lp = window.attributes
-            lp.screenBrightness = if (openWebViewUrl != null) {
-                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-            } else {
-                readerBrightness.coerceIn(0.05f, 1.0f)
+            if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
             }
-            window.attributes = lp
             if (openWebViewUrl == null && readerDarkTheme && readerTrueBlack) {
                 window.decorView.setBackgroundColor(AndroidColor.BLACK)
             }
@@ -978,6 +983,15 @@ fun ReaderScreen(
             }
         }
 
+        // Non-intercepting OLED-friendly brightness dim scrim (active only when user lowers reader brightness < 100%)
+        if (readerDimAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = readerDimAlpha))
+            )
+        }
+
         if (openWebViewUrl != null) {
             WebBrowserOverlay(
                 initialUrl = openWebViewUrl!!,
@@ -1268,7 +1282,7 @@ fun ReaderScreen(
                             Text("Яркость", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            text = "$brightnessPct%",
+                            text = if (brightnessPct >= 100) "100% (как в системе)" else "$brightnessPct%",
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary

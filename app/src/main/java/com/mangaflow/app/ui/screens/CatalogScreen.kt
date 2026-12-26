@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -90,12 +91,13 @@ fun CatalogScreen(
         repository.preferences.ranobeLanguage.collectAsState()
     }
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
-    val libraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val libraryIndex by repository.libraryLookupIndex.collectAsState()
     val typeSources = remember(contentType) { repository.sourceRegistry.getInfoByType(contentType) }
     val enabledCountForType = remember(enabledSources, typeSources) {
         typeSources.count { it.id in enabledSources }
     }
     val scope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
 
     val initialCache = remember(contentType) {
         repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources)
@@ -194,9 +196,9 @@ fun CatalogScreen(
         }
         val cached = repository.getValidCatalogCache(contentType, selectedLanguage, enabledSources, catalogFilter)
         if (cached != null && cached.query == submittedQuery && cached.items.isNotEmpty()) {
-            items = cached.items
-            sourceErrors = cached.sourceErrors
-            currentPage = cached.page
+            if (items !== cached.items) items = cached.items
+            if (sourceErrors != cached.sourceErrors) sourceErrors = cached.sourceErrors
+            if (currentPage != cached.page) currentPage = cached.page
             hasMorePages = true
             isLoading = false
             isLoadingMore = false
@@ -426,29 +428,31 @@ fun CatalogScreen(
             }
 
             else -> {
-                // Dense 3-column adaptive grid so 6-9+ titles fit cleanly on screen
+                // Dense 3-column adaptive grid with O(1) library index & item recycling for locked 120Hz scrolling
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 100.dp),
                     contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(items, key = { it.uniqueKey }) { item ->
+                    items(
+                        items = items,
+                        key = { it.uniqueKey },
+                        contentType = { "manga_card" }
+                    ) { item ->
                         val sourceLabel = if (item.alternateSources.size > 1) {
                             "${item.sourceName} +${item.alternateSources.size - 1}"
                         } else {
                             item.sourceName
                         }
-                        val syncedLib = remember(item.uniqueKey, item.title, item.altTitle, libraryItems) {
-                            repository.findMatchingLibraryEntry(
-                                uniqueKey = item.uniqueKey,
-                                title = item.title,
-                                altTitle = item.altTitle,
-                                libraryItems = libraryItems,
-                                alternateSources = item.alternateSources
-                            )
-                        }
+                        val syncedLib = libraryIndex.find(
+                            uniqueKey = item.uniqueKey,
+                            title = item.title,
+                            altTitle = item.altTitle,
+                            alternateSources = item.alternateSources
+                        )
                         MangaGridCard(
                             title = item.title,
                             coverUrl = item.coverUrl,

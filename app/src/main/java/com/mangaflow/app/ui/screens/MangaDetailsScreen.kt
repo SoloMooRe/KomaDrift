@@ -100,7 +100,7 @@ fun MangaDetailsScreen(
     val selectedGlobalLang by repository.preferences.selectedLanguage.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
     var activeMangaKey by remember(mangaKey) { mutableStateOf(mangaKey) }
-    val allLibraryItems by repository.observeLibrary().collectAsState(initial = emptyList())
+    val libraryIndex by repository.libraryLookupIndex.collectAsState()
     val directLibraryEntity by repository.observeLibraryManga(activeMangaKey).collectAsState(initial = null)
     val progressList by repository.observeProgressForManga(activeMangaKey).collectAsState(initial = emptyList())
     val downloadedList by repository.observeDownloadsForManga(activeMangaKey).collectAsState(initial = emptyList())
@@ -124,14 +124,13 @@ fun MangaDetailsScreen(
     var showSourceSheet by remember { mutableStateOf(false) }
     var showDownloadSheet by remember { mutableStateOf(false) }
 
-    // Cross-site synced Library status (matches by uniqueKey OR same original/main title!)
-    val libraryEntity = remember(directLibraryEntity, allLibraryItems, details, activeMangaKey, sourceVariants) {
+    // Cross-site synced Library status (O(1) lookup by uniqueKey OR same original/main title)
+    val libraryEntity = remember(directLibraryEntity, libraryIndex, details, activeMangaKey, sourceVariants) {
         val dManga = details?.manga ?: repository.getCachedManga(activeMangaKey)
-        repository.findMatchingLibraryEntry(
+        libraryIndex.find(
             uniqueKey = activeMangaKey,
             title = dManga?.title.orEmpty(),
             altTitle = dManga?.altTitle.orEmpty(),
-            libraryItems = allLibraryItems,
             alternateSources = sourceVariants
         ) ?: directLibraryEntity
     }

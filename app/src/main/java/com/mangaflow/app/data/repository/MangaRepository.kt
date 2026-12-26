@@ -28,11 +28,17 @@ import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.source.getString
 import com.mangaflow.app.data.source.obj
 import com.mangaflow.app.data.source.str
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -55,6 +61,59 @@ data class CatalogCacheEntry(
     val savedAtMillis: Long
 )
 
+/**
+ * O(1) pre-indexed lookup structure for matching catalog items against the user's Library
+ * without running O(N*M) regex scans on the Compose UI thread.
+ */
+class LibraryLookupIndex(
+    val items: List<LibraryMangaEntity>
+) {
+    private val byUniqueKey: Map<String, LibraryMangaEntity>
+    private val byNormTitle: Map<String, LibraryMangaEntity>
+
+    init {
+        val keyMap = HashMap<String, LibraryMangaEntity>(items.size * 2)
+        val titleMap = HashMap<String, LibraryMangaEntity>(items.size * 3)
+        for (entity in items) {
+            keyMap[entity.uniqueKey] = entity
+            val altNorm = MangaRepository.normalizeTitleKey(entity.altTitle)
+            if (altNorm.length >= 3) titleMap.putIfAbsent(altNorm, entity)
+            val mainNorm = MangaRepository.normalizeTitleKey(entity.title)
+            if (mainNorm.length >= 3) titleMap.putIfAbsent(mainNorm, entity)
+        }
+        byUniqueKey = keyMap
+        byNormTitle = titleMap
+    }
+
+    fun find(
+        uniqueKey: String,
+        title: String,
+        altTitle: String,
+        alternateSources: List<MangaItem> = emptyList()
+    ): LibraryMangaEntity? {
+        if (items.isEmpty()) return null
+        byUniqueKey[uniqueKey]?.let { return it }
+        for (alt in alternateSources) {
+            byUniqueKey[alt.uniqueKey]?.let { return it }
+        }
+        val altNorm = MangaRepository.normalizeTitleKey(altTitle)
+        if (altNorm.length >= 3) byNormTitle[altNorm]?.let { return it }
+        val mainNorm = MangaRepository.normalizeTitleKey(title)
+        if (mainNorm.length >= 3) byNormTitle[mainNorm]?.let { return it }
+        for (alt in alternateSources) {
+            val aOrig = MangaRepository.normalizeTitleKey(alt.altTitle)
+            if (aOrig.length >= 3) byNormTitle[aOrig]?.let { return it }
+            val aMain = MangaRepository.normalizeTitleKey(alt.title)
+            if (aMain.length >= 3) byNormTitle[aMain]?.let { return it }
+        }
+        return null
+    }
+
+    companion object {
+        val EMPTY = LibraryLookupIndex(emptyList())
+    }
+}
+
 class MangaRepository(
     val preferences: AppPreferences,
     val sourceRegistry: SourceRegistry,
@@ -71,10 +130,16 @@ class MangaRepository(
 
         fun normalizeTitleKey(raw: String): String {
             if (raw.isBlank()) return ""
-            return raw.lowercase()
-                .replace('ё', 'е')
-                .replace(Regex("[\\p{Punct}\\s_—–·•:;'\"«»()\\[\\]{}!?.,/\\\\|-]+"), "")
-                .trim()
+            val sb = StringBuilder(raw.length)
+            for (i in raw.indices) {
+                val c = raw[i].lowercaseChar()
+                if (c == 'ё') {
+                    sb.append('е')
+                } else if (c.isLetterOrDigit()) {
+                    sb.append(c)
+                }
+            }
+            return sb.toString()
         }
 
         fun isTitleOngoing(status: String): Boolean {
@@ -102,6 +167,16 @@ class MangaRepository(
             }.size
         }
     }
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // Hot background-indexed library StateFlows so Catalog & Library open on frame 0 with zero UI jank
+    val libraryItemsFlow: StateFlow<List<LibraryMangaEntity>> = libraryDao.observeLibrary()
+        .stateIn(repoScope, SharingStarted.Eagerly, emptyList())
+
+    val libraryLookupIndex: StateFlow<LibraryLookupIndex> = libraryItemsFlow
+        .map { LibraryLookupIndex(it) }
+        .stateIn(repoScope, SharingStarted.Eagerly, LibraryLookupIndex.EMPTY)
 
     private val mangaMemoryCache = ConcurrentHashMap<String, MangaItem>()
     private val detailsMemoryCache = ConcurrentHashMap<String, MangaDetails>()
