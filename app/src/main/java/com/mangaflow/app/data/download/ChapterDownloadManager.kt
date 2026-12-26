@@ -405,6 +405,34 @@ class ChapterDownloadManager(
         _activeTasks.value = next
     }
 
+    suspend fun deleteDownloadsBatch(chapterKeys: Collection<String>) = withContext(Dispatchers.IO) {
+        if (chapterKeys.isEmpty()) return@withContext
+        val next = _activeTasks.value.toMutableMap()
+        for (chapterKey in chapterKeys) {
+            val entity = downloadDao.getByChapterKey(chapterKey)
+            if (entity != null) {
+                runCatching { File(entity.directoryPath).deleteRecursively() }
+                downloadDao.deleteByChapterKey(chapterKey)
+            }
+            next.remove(chapterKey)
+        }
+        _activeTasks.value = next
+    }
+
+    suspend fun deleteAllDownloadsForManga(mangaKeys: Collection<String>) = withContext(Dispatchers.IO) {
+        if (mangaKeys.isEmpty()) return@withContext
+        val next = _activeTasks.value.toMutableMap()
+        for (mangaKey in mangaKeys) {
+            val list = downloadDao.getForManga(mangaKey)
+            for (entity in list) {
+                runCatching { File(entity.directoryPath).deleteRecursively() }
+                next.remove(entity.chapterKey)
+            }
+            downloadDao.deleteForManga(mangaKey)
+        }
+        _activeTasks.value = next
+    }
+
     fun dismissTask(chapterKey: String) {
         val next = _activeTasks.value.toMutableMap()
         next.remove(chapterKey)

@@ -103,6 +103,9 @@ interface LibraryDao {
     @Query("SELECT * FROM library_manga WHERE inLibrary = 1 ORDER BY lastReadAt DESC, addedAt DESC")
     fun observeLibrary(): Flow<List<LibraryMangaEntity>>
 
+    @Query("SELECT * FROM library_manga")
+    fun observeAllEntries(): Flow<List<LibraryMangaEntity>>
+
     @Query("SELECT * FROM library_manga WHERE inLibrary = 1 ORDER BY lastReadAt DESC, addedAt DESC")
     suspend fun getAllLibraryOnce(): List<LibraryMangaEntity>
 

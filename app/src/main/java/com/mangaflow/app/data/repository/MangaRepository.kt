@@ -401,6 +401,8 @@ class MangaRepository(
 
     fun observeLibrary(): Flow<List<LibraryMangaEntity>> = libraryDao.observeLibrary()
 
+    fun observeAllMangaMetadata(): Flow<List<LibraryMangaEntity>> = libraryDao.observeAllEntries()
+
     fun observeLibraryManga(uniqueKey: String): Flow<LibraryMangaEntity?> = libraryDao.observeManga(uniqueKey)
 
     fun observeProgressForManga(mangaKey: String): Flow<List<ChapterProgressEntity>> =
