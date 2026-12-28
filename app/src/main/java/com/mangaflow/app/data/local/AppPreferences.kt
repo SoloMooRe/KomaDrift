@@ -16,6 +16,126 @@ data class SourceAuthState(
     val bearerToken: String = ""
 )
 
+enum class ProxyProtocol(val key: String, val label: String) {
+    HTTP("http", "HTTP"),
+    SOCKS5("socks5", "SOCKS5");
+
+    companion object {
+        fun fromKey(key: String?): ProxyProtocol =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: HTTP
+    }
+}
+
+enum class DohProvider(val key: String, val label: String, val endpoint: String) {
+    OFF("off", "Системный DNS", ""),
+    CLOUDFLARE("cloudflare", "Cloudflare (1.1.1.1)", "https://1.1.1.1/dns-query"),
+    GOOGLE("google", "Google (8.8.8.8)", "https://8.8.8.8/resolve"),
+    ADGUARD("adguard", "AdGuard DNS", "https://dns.adguard-dns.com/resolve");
+
+    companion object {
+        fun fromKey(key: String?): DohProvider =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: OFF
+    }
+}
+
+data class ProxyConfig(
+    val enabled: Boolean = false,
+    val protocol: ProxyProtocol = ProxyProtocol.HTTP,
+    val host: String = "",
+    val port: Int = 8080,
+    val username: String = "",
+    val password: String = "",
+    val proxiedSourceIds: Set<String> = emptySet(),
+    val proxyGithubUpdates: Boolean = false
+) {
+    val isValid: Boolean
+        get() = host.trim().isNotEmpty() && port in 1..65535
+
+    companion object {
+        /**
+         * Parses common proxy strings:
+         * - http://user:pass@host:port
+         * - socks5://user:pass@host:port
+         * - user:pass@host:port
+         * - host:port:user:pass
+         * - host:port
+         */
+        fun parseProxyString(raw: String, current: ProxyConfig): ProxyConfig? {
+            var text = raw.trim()
+            if (text.isBlank()) return null
+
+            var protocol = current.protocol
+            when {
+                text.startsWith("socks5h://", ignoreCase = true) -> {
+                    protocol = ProxyProtocol.SOCKS5
+                    text = text.substring(10)
+                }
+                text.startsWith("socks5://", ignoreCase = true) -> {
+                    protocol = ProxyProtocol.SOCKS5
+                    text = text.substring(9)
+                }
+                text.startsWith("socks://", ignoreCase = true) -> {
+                    protocol = ProxyProtocol.SOCKS5
+                    text = text.substring(8)
+                }
+                text.startsWith("https://", ignoreCase = true) -> {
+                    protocol = ProxyProtocol.HTTP
+                    text = text.substring(8)
+                }
+                text.startsWith("http://", ignoreCase = true) -> {
+                    protocol = ProxyProtocol.HTTP
+                    text = text.substring(7)
+                }
+            }
+            text = text.substringBefore("/").trim()
+            if (text.isBlank()) return null
+
+            var user = ""
+            var pass = ""
+            var hostPort = text
+
+            val atIdx = text.lastIndexOf('@')
+            if (atIdx > 0) {
+                val creds = text.substring(0, atIdx)
+                hostPort = text.substring(atIdx + 1)
+                val colon = creds.indexOf(':')
+                if (colon >= 0) {
+                    user = creds.substring(0, colon)
+                    pass = creds.substring(colon + 1)
+                } else {
+                    user = creds
+                }
+            } else {
+                // Support host:port:user:pass format
+                val parts = text.split(":")
+                if (parts.size == 4 && parts[1].toIntOrNull() in 1..65535) {
+                    return current.copy(
+                        protocol = protocol,
+                        host = parts[0].trim(),
+                        port = parts[1].toInt(),
+                        username = parts[2],
+                        password = parts[3]
+                    )
+                }
+            }
+
+            val lastColon = hostPort.lastIndexOf(':')
+            if (lastColon <= 0) return null
+            val host = hostPort.substring(0, lastColon).trim().removePrefix("[").removeSuffix("]")
+            val port = hostPort.substring(lastColon + 1).trim().toIntOrNull() ?: return null
+            if (host.isBlank() || port !in 1..65535) return null
+
+            return current.copy(
+                protocol = protocol,
+                host = host,
+                port = port,
+                username = user,
+                password = pass
+            )
+        }
+    }
+}
+
 class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("mangaflow_prefs", Context.MODE_PRIVATE)
@@ -129,6 +249,14 @@ class AppPreferences(context: Context) {
     private val _authStates = MutableStateFlow(loadAllAuthStates())
     val authStates: StateFlow<Map<String, SourceAuthState>> = _authStates.asStateFlow()
 
+    private val _proxyConfig = MutableStateFlow(loadProxyConfig())
+    val proxyConfig: StateFlow<ProxyConfig> = _proxyConfig.asStateFlow()
+
+    private val _dohProvider = MutableStateFlow(
+        DohProvider.fromKey(prefs.getString(KEY_DOH_PROVIDER, DohProvider.OFF.key))
+    )
+    val dohProvider: StateFlow<DohProvider> = _dohProvider.asStateFlow()
+
     private fun loadEnabledSources(): Set<String> {
         val migrated = prefs.getBoolean(KEY_V2_SOURCES_MIGRATED, false)
         val mangabuffMigrated = prefs.getBoolean(KEY_V3_MANGABUFF_MIGRATED, false)
@@ -211,6 +339,42 @@ class AppPreferences(context: Context) {
                 bearerToken = prefs.getString("auth_token_$id", "") ?: ""
             )
         }
+    }
+
+    private fun loadProxyConfig(): ProxyConfig {
+        return ProxyConfig(
+            enabled = prefs.getBoolean(KEY_PROXY_ENABLED, false),
+            protocol = ProxyProtocol.fromKey(prefs.getString(KEY_PROXY_PROTOCOL, ProxyProtocol.HTTP.key)),
+            host = prefs.getString(KEY_PROXY_HOST, "")?.trim().orEmpty(),
+            port = prefs.getInt(KEY_PROXY_PORT, 8080).coerceIn(1, 65535),
+            username = prefs.getString(KEY_PROXY_USER, "").orEmpty(),
+            password = prefs.getString(KEY_PROXY_PASS, "").orEmpty(),
+            proxiedSourceIds = prefs.getStringSet(KEY_PROXY_SOURCES, emptySet())?.toSet() ?: emptySet(),
+            proxyGithubUpdates = prefs.getBoolean(KEY_PROXY_GITHUB, false)
+        )
+    }
+
+    fun saveProxyConfig(config: ProxyConfig) {
+        val clean = config.copy(
+            host = config.host.trim(),
+            port = config.port.coerceIn(1, 65535)
+        )
+        prefs.edit()
+            .putBoolean(KEY_PROXY_ENABLED, clean.enabled)
+            .putString(KEY_PROXY_PROTOCOL, clean.protocol.key)
+            .putString(KEY_PROXY_HOST, clean.host)
+            .putInt(KEY_PROXY_PORT, clean.port)
+            .putString(KEY_PROXY_USER, clean.username)
+            .putString(KEY_PROXY_PASS, clean.password)
+            .putStringSet(KEY_PROXY_SOURCES, clean.proxiedSourceIds)
+            .putBoolean(KEY_PROXY_GITHUB, clean.proxyGithubUpdates)
+            .apply()
+        _proxyConfig.value = clean
+    }
+
+    fun setDohProvider(provider: DohProvider) {
+        prefs.edit().putString(KEY_DOH_PROVIDER, provider.key).apply()
+        _dohProvider.value = provider
     }
 
     fun setSourceEnabled(sourceId: String, enabled: Boolean) {
@@ -398,5 +562,14 @@ class AppPreferences(context: Context) {
         private const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
         private const val KEY_LIBRARY_SORT_BY = "library_sort_by"
         private const val KEY_LIBRARY_SORT_DESC = "library_sort_desc"
+        private const val KEY_PROXY_ENABLED = "proxy_enabled"
+        private const val KEY_PROXY_PROTOCOL = "proxy_protocol"
+        private const val KEY_PROXY_HOST = "proxy_host"
+        private const val KEY_PROXY_PORT = "proxy_port"
+        private const val KEY_PROXY_USER = "proxy_user"
+        private const val KEY_PROXY_PASS = "proxy_pass"
+        private const val KEY_PROXY_SOURCES = "proxy_sources"
+        private const val KEY_PROXY_GITHUB = "proxy_github_updates"
+        private const val KEY_DOH_PROVIDER = "doh_provider"
     }
 }

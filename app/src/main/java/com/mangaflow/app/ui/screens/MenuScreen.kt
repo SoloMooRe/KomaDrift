@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,9 +72,12 @@ fun MenuScreen(
     updateManager: AppUpdateManager,
     activeRefreshRateHz: Float,
     onOpenSources: () -> Unit,
-    onOpenAccounts: () -> Unit
+    onOpenAccounts: () -> Unit,
+    onOpenNetworkProxy: () -> Unit
 ) {
     val enabledSources by repository.preferences.enabledSources.collectAsState()
+    val proxyConfig by repository.preferences.proxyConfig.collectAsState()
+    val dohProvider by repository.preferences.dohProvider.collectAsState()
     val selectedLanguage by repository.preferences.selectedLanguage.collectAsState()
     val readerMode by repository.preferences.readerMode.collectAsState()
     val offlineOnly by repository.preferences.offlineOnlyMode.collectAsState()
@@ -333,7 +337,57 @@ fun MenuScreen(
                 }
             }
 
-            // 3. SUBMENU: ACCOUNTS & SITE LOGINS
+            // 3. SUBMENU: NETWORK & PER-SITE PROXY
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenNetworkProxy)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnKey,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Сеть и прокси",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val proxySummary = if (proxyConfig.enabled && proxyConfig.isValid) {
+                                "${proxyConfig.protocol.label} • Сайтов через прокси: ${proxyConfig.proxiedSourceIds.size}"
+                            } else if (dohProvider.key != "off") {
+                                "Прокси выкл. • DoH: ${dohProvider.label}"
+                            } else {
+                                "Выборочный HTTP/SOCKS5 прокси по сайтам и DoH"
+                            }
+                            Text(
+                                text = proxySummary,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 4. SUBMENU: ACCOUNTS & SITE LOGINS
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),

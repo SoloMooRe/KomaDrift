@@ -69,6 +69,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.mangaflow.app.data.model.ContentType
+import com.mangaflow.app.data.network.NetworkModule
 import com.mangaflow.app.data.repository.MangaRepository
 import com.mangaflow.app.data.update.AppUpdateManager
 import com.mangaflow.app.ui.components.AppUpdateDialogHost
@@ -78,6 +79,7 @@ import com.mangaflow.app.ui.screens.DownloadsScreen
 import com.mangaflow.app.ui.screens.LibraryScreen
 import com.mangaflow.app.ui.screens.MangaDetailsScreen
 import com.mangaflow.app.ui.screens.MenuScreen
+import com.mangaflow.app.ui.screens.NetworkProxyScreen
 import com.mangaflow.app.ui.screens.ReaderScreen
 import com.mangaflow.app.ui.screens.SourcesScreen
 import com.mangaflow.app.ui.screens.WebLoginScreen
@@ -140,6 +142,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as MangaFlowApp).container
         val repository = container.repository
         val updateManager = container.updateManager
+        val networkModule = container.networkModule
         applyDisplayRefreshRate(repository.preferences.highRefreshRate.value)
 
         setContent {
@@ -181,6 +184,7 @@ class MainActivity : ComponentActivity() {
                     MangaFlowRoot(
                         repository = repository,
                         updateManager = updateManager,
+                        networkModule = networkModule,
                         activeRefreshRateHz = activeRefreshRateHz
                     )
                     AppUpdateDialogHost(updateManager = updateManager)
@@ -243,6 +247,7 @@ private enum class BottomTab(
 private fun MangaFlowRoot(
     repository: MangaRepository,
     updateManager: AppUpdateManager,
+    networkModule: NetworkModule,
     activeRefreshRateHz: Float
 ) {
     val navController = rememberNavController()
@@ -268,6 +273,10 @@ private fun MangaFlowRoot(
 
     fun openAccounts() {
         navController.navigate("accounts")
+    }
+
+    fun openNetworkProxy() {
+        navController.navigate("network_proxy")
     }
 
     Scaffold(
@@ -331,12 +340,20 @@ private fun MangaFlowRoot(
                     updateManager = updateManager,
                     activeRefreshRateHz = activeRefreshRateHz,
                     onOpenSources = ::openSources,
-                    onOpenAccounts = ::openAccounts
+                    onOpenAccounts = ::openAccounts,
+                    onOpenNetworkProxy = ::openNetworkProxy
                 )
             }
             composable("sources") {
                 SourcesScreen(
                     repository = repository,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+            composable("network_proxy") {
+                NetworkProxyScreen(
+                    repository = repository,
+                    networkModule = networkModule,
                     onBack = { navController.popBackStack() }
                 )
             }

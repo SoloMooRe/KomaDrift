@@ -1,11 +1,14 @@
 package com.mangaflow.app
 
+import com.mangaflow.app.data.local.ProxyConfig
+import com.mangaflow.app.data.local.ProxyProtocol
 import com.mangaflow.app.data.model.ChapterItem
 import com.mangaflow.app.data.model.ContentType
 import com.mangaflow.app.data.model.LibraryCategory
 import com.mangaflow.app.data.model.MangaLanguage
 import com.mangaflow.app.data.model.SourceInfo
 import com.mangaflow.app.data.network.ImageValidation
+import com.mangaflow.app.data.network.ProxyHostMatcher
 import com.mangaflow.app.data.source.GroupLeSource
 import com.mangaflow.app.data.source.SourceRegistry
 import com.mangaflow.app.data.update.AppUpdateManager
@@ -178,5 +181,43 @@ class MangaModelsTest {
             this[0] = 0x89.toByte(); this[1] = 0x50; this[2] = 0x4E; this[3] = 0x47
         }
         assertTrue(ImageValidation.isValidImageBytes(pngBytes))
+    }
+
+    @Test
+    fun proxyStringParsingAndPerSiteRoutingWorkCorrectly() {
+        val base = ProxyConfig()
+        val p1 = ProxyConfig.parseProxyString("http://alice:sec123@185.10.20.30:8080", base)
+        assertNotNull(p1)
+        assertEquals(ProxyProtocol.HTTP, p1!!.protocol)
+        assertEquals("185.10.20.30", p1.host)
+        assertEquals(8080, p1.port)
+        assertEquals("alice", p1.username)
+        assertEquals("sec123", p1.password)
+
+        val p2 = ProxyConfig.parseProxyString("192.168.1.5:3128:bob:pass99", base)
+        assertNotNull(p2)
+        assertEquals("192.168.1.5", p2!!.host)
+        assertEquals(3128, p2.port)
+        assertEquals("bob", p2.username)
+        assertEquals("pass99", p2.password)
+
+        val p3 = ProxyConfig.parseProxyString("socks5://127.0.0.1:10808", base)
+        assertNotNull(p3)
+        assertEquals(ProxyProtocol.SOCKS5, p3!!.protocol)
+        assertEquals("127.0.0.1", p3.host)
+        assertEquals(10808, p3.port)
+
+        val cfg = p1.copy(
+            enabled = true,
+            proxiedSourceIds = setOf("mangadex", "mangalib"),
+            proxyGithubUpdates = false
+        )
+        assertTrue(ProxyHostMatcher.shouldProxyHost("api.mangadex.org", cfg))
+        assertTrue(ProxyHostMatcher.shouldProxyHost("uploads.mangadex.org", cfg))
+        assertTrue(ProxyHostMatcher.shouldProxyHost("img3.cdnlibs.org", cfg))
+        assertFalse(ProxyHostMatcher.shouldProxyHost("a.zazaza.me", cfg))
+        assertFalse(ProxyHostMatcher.shouldProxyHost("api.github.com", cfg))
+        assertFalse(ProxyHostMatcher.shouldProxyHost("127.0.0.1", cfg))
+        assertFalse(ProxyHostMatcher.shouldProxyHost("185.10.20.30", cfg))
     }
 }

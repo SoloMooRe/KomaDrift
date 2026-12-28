@@ -5,12 +5,32 @@ import android.net.Uri
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.google.gson.JsonParser
 import com.mangaflow.app.data.local.AppPreferences
+import com.mangaflow.app.data.local.DohProvider
+import com.mangaflow.app.data.local.ProxyConfig
+import com.mangaflow.app.data.local.ProxyProtocol
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Authenticator as OkHttpAuthenticator
+import okhttp3.Credentials
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.net.Authenticator
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
@@ -19,9 +39,56 @@ object NetworkConstants {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
     const val GROUPLE_ALT_USER_AGENT = "arora"
     const val MANGADEX_USER_AGENT =
-        "KomaDrift/1.12.3 (Android; https://github.com/SoloMooRe/KomaDrift)"
+        "KomaDrift/1.13.0 (Android; https://github.com/SoloMooRe/KomaDrift)"
     const val HEADER_FALLBACK_URLS = "X-KomaDrift-Fallbacks"
     const val HEADER_NO_REFERER = "X-KomaDrift-No-Referer"
+}
+
+/**
+ * Maps every source ID to all of its site, API, and image CDN host substrings
+ * so per-site proxy routing routes BOTH catalog/chapter requests AND image loads accurately.
+ */
+object ProxyHostMatcher {
+    private val sourceHostPatterns: Map<String, List<String>> = mapOf(
+        "mangalib" to listOf("mangalib.me", "cdnlibs.org", "imglib.info", "cdnrulib.link", "lib.social"),
+        "hentailib" to listOf("hentailib.me", "hentaicdn.org", "cdnlibs.org", "imglib.info", "lib.social"),
+        "slashlib" to listOf("slashlib.me", "hentaicdn.org", "cdnlibs.org", "imglib.info", "lib.social"),
+        "ranobelib" to listOf("ranobelib.me", "cdnlibs.org", "imglib.info", "lib.social"),
+        "readmanga" to listOf("zazaza.me", "readmanga", "one-way.work", "rmr.rocks", "mread.ru", "grouple.co"),
+        "seimanga" to listOf("seimanga.me", "one-way.work", "rmr.rocks", "mread.ru", "grouple.co"),
+        "selfmanga" to listOf("selfmanga.live", "one-way.work", "rmr.rocks", "mread.ru", "grouple.co"),
+        "mintmanga" to listOf("mintmanga", "one-way.work", "rmr.rocks", "mread.ru", "grouple.co"),
+        "librebook" to listOf("librebook.me", "one-way.work", "rmr.rocks", "grouple.co"),
+        "selflib" to listOf("selflib.me", "one-way.work", "rmr.rocks", "grouple.co"),
+        "remanga" to listOf("remanga.org", "reimg"),
+        "mangabuff" to listOf("mangabuff.ru"),
+        "senkuro" to listOf("senkuro.me", "senkuro.net", "senkuro.org", "senkuro.com"),
+        "mangadex" to listOf("mangadex.org", "mangadex.network"),
+        "weebcentral" to listOf("weebcentral.com", "compsci88.com", "lowee.us"),
+        "mangapill" to listOf("mangapill.com", "readdetectiveconan"),
+        "freewebnovel" to listOf("freewebnovel.com"),
+        "novelbin" to listOf("novelbin")
+    )
+
+    private val githubPatterns = listOf("github.com", "githubusercontent.com")
+
+    fun shouldProxyHost(rawHost: String?, config: ProxyConfig): Boolean {
+        if (!config.enabled || !config.isValid) return false
+        val host = rawHost?.trim()?.lowercase().orEmpty()
+        if (host.isBlank() || host == "localhost" || host == "127.0.0.1" || host == "::1") return false
+        if (host.equals(config.host.trim(), ignoreCase = true)) return false
+
+        if (config.proxyGithubUpdates && githubPatterns.any { host.contains(it) }) {
+            return true
+        }
+        for (sourceId in config.proxiedSourceIds) {
+            val patterns = sourceHostPatterns[sourceId] ?: continue
+            if (patterns.any { host.contains(it) }) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 /**
@@ -113,6 +180,208 @@ class NetworkModule(
     val cookieJar = WebViewCookieJar()
     // Limit simultaneous image connections to GroupLe / ReadManga CDNs (ddos-guard throttles burst floods)
     private val groupLeImageSemaphore = Semaphore(2, true)
+    private val dohCache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+
+    // Dedicated lightweight client for DoH JSON resolution (never recurses into custom Dns or ProxySelector)
+    private val dohClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    init {
+        installSocksAuthenticator()
+    }
+
+    private fun installSocksAuthenticator() {
+        Authenticator.setDefault(object : Authenticator() {
+            override fun getPasswordAuthentication(): PasswordAuthentication? {
+                val cfg = preferences.proxyConfig.value
+                if (!cfg.enabled || cfg.protocol != ProxyProtocol.SOCKS5 || cfg.username.isBlank()) {
+                    return null
+                }
+                val reqHost = requestingHost.orEmpty()
+                val matchHost = reqHost.isBlank() || reqHost.equals(cfg.host, ignoreCase = true)
+                val matchPort = requestingPort <= 0 || requestingPort == cfg.port
+                return if (matchHost && matchPort) {
+                    PasswordAuthentication(cfg.username, cfg.password.toCharArray())
+                } else {
+                    null
+                }
+            }
+        })
+    }
+
+    private val dynamicProxySelector = object : ProxySelector() {
+        override fun select(uri: URI?): List<Proxy> {
+            val cfg = preferences.proxyConfig.value
+            val host = uri?.host
+            if (!ProxyHostMatcher.shouldProxyHost(host, cfg)) {
+                return listOf(Proxy.NO_PROXY)
+            }
+            val type = when (cfg.protocol) {
+                ProxyProtocol.HTTP -> Proxy.Type.HTTP
+                ProxyProtocol.SOCKS5 -> Proxy.Type.SOCKS
+            }
+            val addr = InetSocketAddress.createUnresolved(cfg.host.trim(), cfg.port)
+            return listOf(Proxy(type, addr))
+        }
+
+        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+            // OkHttp surfaces the IOException directly to the caller
+        }
+    }
+
+    private val dynamicProxyAuthenticator = OkHttpAuthenticator { _, response ->
+        val cfg = preferences.proxyConfig.value
+        if (!cfg.enabled || cfg.username.isBlank()) return@OkHttpAuthenticator null
+        val credential = Credentials.basic(cfg.username, cfg.password)
+        if (response.request.header("Proxy-Authorization") == credential) {
+            return@OkHttpAuthenticator null
+        }
+        response.request.newBuilder()
+            .header("Proxy-Authorization", credential)
+            .build()
+    }
+
+    private val dynamicDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val provider = preferences.dohProvider.value
+            if (provider == DohProvider.OFF || hostname.isBlank() ||
+                hostname == "localhost" || hostname.all { it.isDigit() || it == '.' || it == ':' }
+            ) {
+                return Dns.SYSTEM.lookup(hostname)
+            }
+            // Never use DoH for the proxy host itself or DoH endpoints
+            val proxyHost = preferences.proxyConfig.value.host
+            if (proxyHost.isNotBlank() && hostname.equals(proxyHost, ignoreCase = true)) {
+                return Dns.SYSTEM.lookup(hostname)
+            }
+            if (hostname.equals("dns.adguard-dns.com", ignoreCase = true) ||
+                hostname.equals("1.1.1.1", ignoreCase = true) ||
+                hostname.equals("8.8.8.8", ignoreCase = true)
+            ) {
+                return Dns.SYSTEM.lookup(hostname)
+            }
+
+            val cacheKey = "${provider.key}:$hostname"
+            val now = System.currentTimeMillis()
+            dohCache[cacheKey]?.let { (exp, addrs) ->
+                if (exp > now && addrs.isNotEmpty()) return addrs
+            }
+
+            val resolved = resolveViaDohJson(provider.endpoint, hostname)
+            if (resolved.isNotEmpty()) {
+                dohCache[cacheKey] = (now + 5 * 60_000L) to resolved
+                return resolved
+            }
+            return Dns.SYSTEM.lookup(hostname)
+        }
+    }
+
+    private fun resolveViaDohJson(endpoint: String, hostname: String): List<InetAddress> {
+        return try {
+            val encoded = URLEncoder.encode(hostname, "UTF-8")
+            val req = Request.Builder()
+                .url("$endpoint?name=$encoded&type=A")
+                .header("Accept", "application/dns-json")
+                .get()
+                .build()
+            dohClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return emptyList()
+                val root = JsonParser.parseString(body).asJsonObject
+                val answers = root.getAsJsonArray("Answer") ?: return emptyList()
+                val addrs = mutableListOf<InetAddress>()
+                for (el in answers) {
+                    if (!el.isJsonObject) continue
+                    val obj = el.asJsonObject
+                    val type = obj.get("type")?.asInt ?: continue
+                    if (type == 1 || type == 28) { // A or AAAA
+                        val data = obj.get("data")?.asString?.trim().orEmpty()
+                        if (data.isNotBlank()) {
+                            runCatching { InetAddress.getByName(data) }.getOrNull()?.let { addrs.add(it) }
+                        }
+                    }
+                }
+                addrs
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun onNetworkSettingsChanged() {
+        dohCache.clear()
+        installSocksAuthenticator()
+        runCatching { okHttpClient.connectionPool.evictAll() }
+    }
+
+    suspend fun testProxyConnection(config: ProxyConfig): Result<String> = withContext(Dispatchers.IO) {
+        if (!config.isValid) {
+            return@withContext Result.failure(IllegalArgumentException("Укажите корректный хост и порт прокси"))
+        }
+        val prevAuth = if (config.protocol == ProxyProtocol.SOCKS5 && config.username.isNotBlank()) {
+            Authenticator.setDefault(object : Authenticator() {
+                override fun getPasswordAuthentication(): PasswordAuthentication =
+                    PasswordAuthentication(config.username, config.password.toCharArray())
+            })
+            true
+        } else {
+            false
+        }
+        try {
+            val type = when (config.protocol) {
+                ProxyProtocol.HTTP -> Proxy.Type.HTTP
+                ProxyProtocol.SOCKS5 -> Proxy.Type.SOCKS
+            }
+            val proxy = Proxy(type, InetSocketAddress.createUnresolved(config.host.trim(), config.port))
+            val builder = OkHttpClient.Builder()
+                .proxy(proxy)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+            if (config.protocol == ProxyProtocol.HTTP && config.username.isNotBlank()) {
+                val cred = Credentials.basic(config.username, config.password)
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") == cred) null
+                    else response.request.newBuilder().header("Proxy-Authorization", cred).build()
+                }
+            }
+            val testClient = builder.build()
+            val t0 = System.currentTimeMillis()
+            val req = Request.Builder()
+                .url("https://api.ipify.org?format=json")
+                .header("User-Agent", NetworkConstants.USER_AGENT)
+                .get()
+                .build()
+            testClient.newCall(req).execute().use { resp ->
+                val ms = System.currentTimeMillis() - t0
+                if (resp.code == 407) {
+                    return@withContext Result.failure(IOException("Ошибка авторизации прокси (HTTP 407) — проверьте логин и пароль"))
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IOException("Прокси ответил кодом HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string().orEmpty()
+                val ip = runCatching {
+                    JsonParser.parseString(body).asJsonObject.get("ip")?.asString
+                }.getOrNull().orEmpty()
+                val msg = if (ip.isNotBlank()) {
+                    "Работает • IP: $ip • ${ms} мс"
+                } else {
+                    "Подключено • ${ms} мс"
+                }
+                Result.success(msg)
+            }
+        } catch (e: Exception) {
+            Result.failure(IOException("Не удалось подключиться: ${e.message ?: e.javaClass.simpleName}"))
+        } finally {
+            if (prevAuth) {
+                installSocksAuthenticator()
+            }
+        }
+    }
 
     private val headersInterceptor = Interceptor { chain ->
         val original = chain.request()
@@ -329,6 +598,9 @@ class NetworkModule(
 
     val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .proxySelector(dynamicProxySelector)
+        .proxyAuthenticator(dynamicProxyAuthenticator)
+        .dns(dynamicDns)
         .addInterceptor(imageFallbackInterceptor)
         .addInterceptor(headersInterceptor)
         .connectTimeout(16, TimeUnit.SECONDS)
