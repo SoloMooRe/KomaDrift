@@ -479,8 +479,8 @@ fun ReaderScreen(
     }
     val sheetBgColor = if (isTrueBlack) Color.Black else MaterialTheme.colorScheme.surface
     val sheetContentColor = if (isTrueBlack) Color(0xFFEDEDED) else MaterialTheme.colorScheme.onSurface
-    val imageColorFilter = remember(isTrueBlack, readerTrueBlackImages, readerTrueBlackStrength) {
-        if (isTrueBlack && readerTrueBlackImages) {
+    val imageColorFilter = remember(readerTrueBlackImages, readerTrueBlackStrength) {
+        if (readerTrueBlackImages) {
             buildTrueBlackColorFilter(readerTrueBlackStrength)
         } else {
             null
@@ -1139,28 +1139,15 @@ fun ReaderScreen(
                     }
                 }
 
-                // 2. Reader Theme (True Black OLED/AMOLED / Dark / Light, plus Sepia for Ranobe)
+                // 2. Reader Theme (True Black / Dark / Light, plus Sepia for Ranobe)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        if (isTrueBlack) {
-                            Text(
-                                text = "OLED / AMOLED (#000000)",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
+                    Text("Тема ридера", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         CompactChip(
-                            label = "True Black (OLED)",
+                            label = "True Black",
                             selected = isTrueBlack,
                             onClick = {
                                 repository.preferences.setReaderDarkTheme(true)
@@ -1199,7 +1186,7 @@ fun ReaderScreen(
                         }
                     }
 
-                    if (isTrueBlack && !isNovel) {
+                    if (!isNovel) {
                         Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1213,7 +1200,7 @@ fun ReaderScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Тёмный фон сканов → чистый #000000 (OLED)",
+                                    text = "Тёмный фон сканов → чистый #000000",
                                     fontSize = 11.sp,
                                     color = barSubtleColor
                                 )
